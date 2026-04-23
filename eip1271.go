@@ -70,20 +70,12 @@ func (v *EthCallerVerifier) VerifyContractSignature(ctx context.Context, address
 	}
 
 	// EIP-6492 wrapped signatures: run the universal validator via eth_call.
-	// The validator handles counterfactual (undeployed) wallets by simulating
-	// the factory deployment, then calling isValidSignature on the resulting
-	// contract. If it returns valid we are done. Otherwise strip the wrapper
-	// and fall back to a direct EIP-1271 call, which covers already-deployed
-	// wallets whose wrapper has a no-op factory step.
+	// The validator is the single source of truth for wrapped sigs — it
+	// covers both counterfactual (undeployed) wallets (by simulating the
+	// factory deployment) and already-deployed wallets (where the factory
+	// step is a no-op and it falls through to isValidSignature).
 	if isEIP6492Signature(sig) {
-		ok, err := v.verifyEIP6492(ctx, address, hash, sig)
-		if err != nil {
-			return false, err
-		}
-		if ok {
-			return true, nil
-		}
-		sig = stripEIP6492Suffix(sig)
+		return v.verifyEIP6492(ctx, address, hash, sig)
 	}
 
 	// ABI-encode call: isValidSignature(bytes32, bytes)
@@ -121,13 +113,6 @@ func IsEIP6492Signature(sigHex string) bool {
 
 func isEIP6492Signature(sig []byte) bool {
 	return IsEIP6492Signature(hex.EncodeToString(sig))
-}
-
-func stripEIP6492Suffix(sig []byte) []byte {
-	if len(sig) < 32 {
-		return sig
-	}
-	return sig[:len(sig)-32]
 }
 
 // selectorIsValidSignature = keccak256("isValidSignature(bytes32,bytes)")[:4]

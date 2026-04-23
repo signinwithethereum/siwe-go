@@ -91,10 +91,15 @@ res, err := m.VerifyWith(ctx, signature, siwe.VerifyParams{
 
 EOA recovery is attempted first; if it fails, the verifier is consulted via
 `isValidSignature(bytes32,bytes)` per EIP-1271. Signatures carrying the
-EIP-6492 magic suffix have the wrapper stripped before the EIP-1271 call, so
-already-deployed contract wallets succeed; full universal-validator
-counterfactual deployment is out of scope and should be wired externally if
-required.
+EIP-6492 magic suffix are handed to the universal off-chain validator
+bytecode via `eth_call`, which covers counterfactual (undeployed) wallets
+as well as already-deployed ones.
+
+Note: this is verification only. EIP-6492 allows a verifier to optionally
+submit the factory transaction after a successful check to finalize
+on-chain deployment ("side-effectful" verification). This library does not
+do that — if you need the wallet actually deployed, submit the factory
+call yourself.
 
 ### Time constraints
 

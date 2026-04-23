@@ -86,30 +86,21 @@ func TestEIP6492CounterfactualValid(t *testing.T) {
 	assert.True(t, bytes.HasPrefix(caller.calls[0].Data, expectedPrefix))
 }
 
-func TestEIP6492FallsBackToEIP1271(t *testing.T) {
+func TestEIP6492ValidatorRejects(t *testing.T) {
 	addr := common.HexToAddress("0x71C7656EC7ab88b098defB751B7401B5f6d8976F")
 	hash := common.HexToHash("0xdeadbeef")
-	inner := bytes.Repeat([]byte{0xbb}, 65)
-	sig := wrapAs6492(inner)
+	sig := wrapAs6492(bytes.Repeat([]byte{0xbb}, 65))
 
 	caller := &fakeCaller{
-		chainID: big.NewInt(1),
-		responses: []callResponse{
-			{out: word(0x00)},      // validator returns not-valid
-			{out: eip1271MagicReturn()}, // direct EIP-1271 says valid
-		},
+		chainID:   big.NewInt(1),
+		responses: []callResponse{{out: word(0x00)}},
 	}
 	v := NewEthCallerVerifier(caller)
 	ok, err := v.VerifyContractSignature(context.Background(), addr, hash, sig, 1)
 	require.NoError(t, err)
-	assert.True(t, ok)
-	require.Len(t, caller.calls, 2)
-	// Second call targets the wallet address with the EIP-1271 selector.
-	require.NotNil(t, caller.calls[1].To)
-	assert.Equal(t, addr, *caller.calls[1].To)
-	assert.Equal(t, selectorIsValidSignature[:], caller.calls[1].Data[:4])
-	// And the fallback call's sig payload is the stripped inner (no suffix).
-	assert.True(t, strings.Contains(hex.EncodeToString(caller.calls[1].Data), hex.EncodeToString(inner)))
+	assert.False(t, ok)
+	// Wrapped sig is fully handled by the validator — no EIP-1271 retry.
+	assert.Len(t, caller.calls, 1)
 }
 
 func TestEIP6492ValidatorRPCErrorYieldsFalse(t *testing.T) {
@@ -118,16 +109,14 @@ func TestEIP6492ValidatorRPCErrorYieldsFalse(t *testing.T) {
 	sig := wrapAs6492(bytes.Repeat([]byte{0xcc}, 65))
 
 	caller := &fakeCaller{
-		chainID: big.NewInt(1),
-		responses: []callResponse{
-			{err: errors.New("execution reverted")}, // validator failure
-			{out: word(0x00)},                       // fallback EIP-1271 not-valid
-		},
+		chainID:   big.NewInt(1),
+		responses: []callResponse{{err: errors.New("execution reverted")}},
 	}
 	v := NewEthCallerVerifier(caller)
 	ok, err := v.VerifyContractSignature(context.Background(), addr, hash, sig, 1)
 	require.NoError(t, err)
 	assert.False(t, ok)
+	assert.Len(t, caller.calls, 1)
 }
 
 func TestEIP1271PlainSignatureUnchanged(t *testing.T) {

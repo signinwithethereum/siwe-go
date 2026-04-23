@@ -39,14 +39,12 @@ type EthCaller interface {
 
 // EthCallerVerifier implements ContractSignatureVerifier against any EthCaller.
 // It performs a strict chain-id check (to avoid accepting EIP-1271 signatures
-// from the wrong network) followed by an EIP-1271 isValidSignature call. If
-// the signature has an EIP-6492 magic suffix, the caller must handle that via
-// a higher-level universal validator; raw EIP-1271 is always attempted.
+// from the wrong network) followed by an EIP-1271 isValidSignature call. When
+// the signature carries the EIP-6492 magic suffix, the universal off-chain
+// validator bytecode is executed via eth_call so that counterfactual (not yet
+// deployed) smart accounts verify correctly.
 type EthCallerVerifier struct {
 	Caller EthCaller
-	// SkipChainIDCheck disables the RPC chain-id vs message chain-id check.
-	// Use with caution.
-	SkipChainIDCheck bool
 }
 
 // NewEthCallerVerifier constructs a verifier against an ethclient-style caller.
@@ -59,14 +57,12 @@ func (v *EthCallerVerifier) VerifyContractSignature(ctx context.Context, address
 	if v.Caller == nil {
 		return false, errors.New("siwe: EthCallerVerifier.Caller is nil")
 	}
-	if !v.SkipChainIDCheck {
-		cid, err := v.Caller.ChainID(ctx)
-		if err != nil {
-			return false, fmt.Errorf("siwe: fetching RPC chain id: %w", err)
-		}
-		if cid.Cmp(big.NewInt(int64(chainID))) != 0 {
-			return false, newErrorWith(ErrInvalidSignatureChain, fmt.Sprintf("%d", chainID), cid.String())
-		}
+	cid, err := v.Caller.ChainID(ctx)
+	if err != nil {
+		return false, fmt.Errorf("siwe: fetching RPC chain id: %w", err)
+	}
+	if cid.Cmp(big.NewInt(int64(chainID))) != 0 {
+		return false, newErrorWith(ErrInvalidSignatureChain, fmt.Sprintf("%d", chainID), cid.String())
 	}
 
 	// EIP-6492 wrapped signatures: run the universal validator via eth_call.

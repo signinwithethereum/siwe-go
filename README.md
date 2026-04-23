@@ -135,10 +135,6 @@ if errors.As(err, &e) {
 }
 ```
 
-The legacy `*siwe.ExpiredMessage`, `*siwe.InvalidMessage`, `*siwe.InvalidSignature`
-types are retained as empty shims for callers that match on them with
-`errors.As`; new code should use `*siwe.Error`.
-
 ## See also
 
 - [SIWE TypeScript (canonical)](https://github.com/signinwithethereum/siwe)

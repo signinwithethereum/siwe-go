@@ -3,7 +3,6 @@ package siwe
 import (
 	"crypto/ecdsa"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -550,10 +549,3 @@ func addressWithOriginalCase(m *Message) string {
 	return eip55(m.Address)
 }
 
-// Sanity check: the deprecated ExpiredMessage/InvalidSignature types still
-// exist for callers that match on them via errors.As.
-func TestLegacyErrorTypesPreserved(t *testing.T) {
-	_ = fmt.Sprintf("%s", (&ExpiredMessage{"x"}).Error())
-	_ = fmt.Sprintf("%s", (&InvalidSignature{"x"}).Error())
-	_ = fmt.Sprintf("%s", (&InvalidMessage{"x"}).Error())
-}

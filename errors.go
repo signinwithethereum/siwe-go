@@ -72,19 +72,3 @@ func newErrorWith(t ErrorType, expected, received string) error {
 	return &Error{Type: t, Expected: expected, Received: received}
 }
 
-// Legacy error types, kept for backward compatibility with prior releases of
-// this package. New code should use the typed Error above together with the
-// Err* constants.
-
-// ExpiredMessage is a legacy error returned when the message has expired.
-type ExpiredMessage struct{ string }
-
-// InvalidMessage is a legacy error returned for malformed / invalid messages.
-type InvalidMessage struct{ string }
-
-// InvalidSignature is a legacy error returned when signature verification fails.
-type InvalidSignature struct{ string }
-
-func (m *ExpiredMessage) Error() string   { return fmt.Sprintf("Expired Message: %s", m.string) }
-func (m *InvalidMessage) Error() string   { return fmt.Sprintf("Invalid Message: %s", m.string) }
-func (m *InvalidSignature) Error() string { return fmt.Sprintf("Invalid Signature: %s", m.string) }

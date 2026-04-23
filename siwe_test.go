@@ -3,426 +3,557 @@ package siwe
 import (
 	"crypto/ecdsa"
 	"encoding/json"
-	"io/ioutil"
-	"net/url"
+	"fmt"
 	"os"
-	"strconv"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/relvacode/iso8601"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-const domain = "example.com"
-const addressStr = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F"
+// --- unit-ish tests -----------------------------------------------------
 
-var address = common.HexToAddress(addressStr)
+const (
+	testDomain     = "example.com"
+	testAddressStr = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F"
+	testURI        = "https://example.com"
+	testVersion    = "1"
+	testStatement  = "Example statement for SIWE"
+	testRequestID  = "some-id"
+	testChainID    = 1
+)
 
-const uri = "https://example.com"
-const version = "1"
-const statement = "Example statement for SIWE"
-
-var issuedAt = time.Now().UTC().Format(time.RFC3339)
-var nonce = GenerateNonce()
-
-const chainId = 1
-
-var expirationTime = time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)
-
-var notBefore = time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
-
-const requestId = "some-id"
-
-var resourcesStr = []string{"https://example.com/resources/1", "https://example.com/resources/2"}
-
-func parsedResources() []url.URL {
-	parsed := make([]url.URL, len(resourcesStr))
-	for i, resource := range resourcesStr {
-		url, _ := url.Parse(resource)
-		parsed[i] = *url
+var (
+	testNonce          = GenerateNonce()
+	testIssuedAt       = time.Now().UTC().Format(time.RFC3339)
+	testExpirationTime = time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)
+	testNotBefore      = time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
+	testResources      = []string{"https://example.com/resources/1", "https://example.com/resources/2"}
+	testOptions        = map[string]interface{}{
+		"statement":      testStatement,
+		"chainId":        testChainID,
+		"issuedAt":       testIssuedAt,
+		"expirationTime": testExpirationTime,
+		"notBefore":      testNotBefore,
+		"requestId":      testRequestID,
+		"resources":      testResources,
 	}
-	return parsed
-}
-
-var resources = parsedResources()
-
-var options = map[string]interface{}{
-	"statement":      statement,
-	"chainId":        chainId,
-	"issuedAt":       issuedAt,
-	"expirationTime": expirationTime,
-	"notBefore":      notBefore,
-	"requestId":      requestId,
-	"resources":      resources,
-}
-
-var message, _ = InitMessage(
-	domain,
-	addressStr,
-	uri,
-	nonce,
-	options,
 )
-
-func compareMessage(t *testing.T, a, b *Message) {
-	assert.Equal(t, a.domain, b.domain, "expected %s, found %s", a.domain, b.domain)
-	assert.Equal(t, a.address, b.address, "expected %s, found %s", a.address, b.address)
-	assert.Equal(t, a.uri.String(), b.uri.String(), "expected %s, found %s", a.uri, b.uri)
-	assert.Equal(t, a.version, b.version, "expected %s, found %s", a.version, b.version)
-
-	assert.Equal(t, a.statement, b.statement, "expected %s, found %s", a.statement, b.statement)
-	assert.Equal(t, a.nonce, b.nonce, "expected %s, found %s", a.nonce, b.nonce)
-	assert.Equal(t, a.chainID, b.chainID, "expected %s, found %s", a.chainID, b.chainID)
-
-	assert.Equal(t, a.issuedAt, b.issuedAt, "expected %s, found %s", a.issuedAt, b.issuedAt)
-	assert.Equal(t, a.expirationTime, b.expirationTime, "expected %s, found %s", a.expirationTime, b.expirationTime)
-	assert.Equal(t, a.notBefore, b.notBefore, "expected %s, found %s", a.notBefore, b.notBefore)
-
-	assert.Equal(t, a.requestID, b.requestID, "expected %s, found %s", a.requestID, b.requestID)
-	assert.Equal(t, a.resources, b.resources, "expected %v, found %v", a.resources, b.resources)
-}
 
 func TestCreate(t *testing.T) {
-	message, err := InitMessage(
-		domain,
-		addressStr,
-		uri,
-		nonce,
-		options,
-	)
-	assert.Nil(t, err)
+	m, err := InitMessage(testDomain, testAddressStr, testURI, testNonce, testOptions)
+	require.NoError(t, err)
 
-	assert.Equal(t, message.domain, domain, "domain should be %s", domain)
-	assert.Equal(t, message.address, address, "address should be %s", address)
-	assert.Equal(t, message.uri.String(), uri, "uri should be %s", uri)
-	assert.Equal(t, message.version, version, "version should be %s", version)
-
-	assert.Equal(t, *message.statement, statement, "statement should be %s", statement)
-	assert.Equal(t, message.nonce, nonce, "nonce should be %s", nonce)
-	assert.Equal(t, message.chainID, chainId, "chainId should be %s", chainId)
-
-	assert.Equal(t, message.issuedAt, issuedAt, "issuedAt should be %v", issuedAt)
-	assert.Equal(t, *message.expirationTime, expirationTime, "expirationTime should be %s", expirationTime)
-	assert.Equal(t, *message.notBefore, notBefore, "notBefore should be %s", notBefore)
-
-	assert.Equal(t, *message.requestID, requestId, "requestId should be %s", requestId)
-	assert.Equal(t, message.resources, resources, "resources should be %v", resources)
+	assert.Equal(t, testDomain, m.Domain)
+	assert.Equal(t, common.HexToAddress(testAddressStr), m.Address)
+	assert.Equal(t, testURI, m.URI)
+	assert.Equal(t, testVersion, m.Version)
+	require.NotNil(t, m.Statement)
+	assert.Equal(t, testStatement, *m.Statement)
+	assert.Equal(t, testNonce, m.Nonce)
+	assert.Equal(t, testChainID, m.ChainID)
+	assert.Equal(t, testIssuedAt, m.IssuedAt)
+	require.NotNil(t, m.ExpirationTime)
+	assert.Equal(t, testExpirationTime, *m.ExpirationTime)
+	require.NotNil(t, m.NotBefore)
+	assert.Equal(t, testNotBefore, *m.NotBefore)
+	require.NotNil(t, m.RequestID)
+	assert.Equal(t, testRequestID, *m.RequestID)
+	assert.Equal(t, testResources, m.Resources)
 }
 
 func TestCreateRequired(t *testing.T) {
-	message, err := InitMessage(domain, addressStr, uri, GenerateNonce(), map[string]interface{}{})
-	assert.Nil(t, err)
-
-	assert.Equal(t, message.domain, domain, "domain should be %s", domain)
-	assert.Equal(t, message.address, address, "address should be %s", address)
-	assert.Equal(t, message.uri.String(), uri, "uri should be %s", uri)
-	assert.Equal(t, message.version, version, "version should be %s", version)
-
-	assert.Nil(t, message.statement, "statement should be nil")
-	assert.NotNil(t, message.nonce, "nonce should be not nil")
-	assert.NotNil(t, message.chainID, "chainId should not be nil")
-
-	assert.NotNil(t, message.issuedAt, "issuedAt should not be nil")
-	assert.Nil(t, message.expirationTime, "expirationTime should be nil")
-	assert.Nil(t, message.notBefore, "notBefore should be nil")
-
-	assert.Nil(t, message.requestID, "requestId should be nil")
-	assert.Len(t, message.resources, 0, "resources should be empty")
+	m, err := InitMessage(testDomain, testAddressStr, testURI, GenerateNonce(), map[string]interface{}{})
+	require.NoError(t, err)
+	assert.Equal(t, testDomain, m.Domain)
+	assert.Equal(t, testURI, m.URI)
+	assert.Equal(t, testVersion, m.Version)
+	assert.Nil(t, m.Statement)
+	assert.NotEmpty(t, m.Nonce)
+	assert.Equal(t, 1, m.ChainID)
+	assert.NotEmpty(t, m.IssuedAt)
+	assert.Nil(t, m.ExpirationTime)
+	assert.Nil(t, m.NotBefore)
+	assert.Nil(t, m.RequestID)
+	assert.Nil(t, m.Resources)
 }
 
 func TestCreateEmpty(t *testing.T) {
-	var err error
-
-	_, err = InitMessage("", addressStr, uri, GenerateNonce(), map[string]interface{}{})
+	_, err := InitMessage("", testAddressStr, testURI, GenerateNonce(), nil)
 	assert.Error(t, err)
 
-	_, err = InitMessage(domain, "", uri, GenerateNonce(), map[string]interface{}{})
+	_, err = InitMessage(testDomain, "", testURI, GenerateNonce(), nil)
 	assert.Error(t, err)
 
-	_, err = InitMessage(domain, addressStr, "", GenerateNonce(), map[string]interface{}{})
+	_, err = InitMessage(testDomain, testAddressStr, "", GenerateNonce(), nil)
 	assert.Error(t, err)
 
-	_, err = InitMessage(domain, addressStr, uri, "", map[string]interface{}{})
+	_, err = InitMessage(testDomain, testAddressStr, testURI, "", nil)
 	assert.Error(t, err)
 }
 
-func TestPrepareParse(t *testing.T) {
-	prepare := message.String()
-	parse, err := ParseMessage(prepare)
-
-	assert.Nil(t, err)
-
-	compareMessage(t, message, parse)
+func TestPrepareParseRoundtrip(t *testing.T) {
+	m, err := InitMessage(testDomain, testAddressStr, testURI, testNonce, testOptions)
+	require.NoError(t, err)
+	s := m.String()
+	parsed, err := ParseMessage(s)
+	require.NoError(t, err)
+	assert.Equal(t, s, parsed.String())
 }
 
-func TestPrepareParseRequired(t *testing.T) {
-	message, err := InitMessage(domain, addressStr, uri, GenerateNonce(), map[string]interface{}{})
-	assert.Nil(t, err)
+func TestEIP191Verify(t *testing.T) {
+	privateKey, addressHex := makeWallet(t)
+	m, err := InitMessage(testDomain, addressHex, testURI, testNonce, testOptions)
+	require.NoError(t, err)
 
-	prepare := message.String()
-	parse, err := ParseMessage(prepare)
-
-	assert.Nil(t, err)
-
-	compareMessage(t, message, parse)
+	hash := m.EIP191Hash()
+	sig, err := crypto.Sign(hash.Bytes(), privateKey)
+	require.NoError(t, err)
+	sig[64] += 27
+	_, err = m.VerifyEIP191(hexutil.Encode(sig))
+	assert.NoError(t, err)
 }
 
-func TestValidateEmpty(t *testing.T) {
-	_, err := message.Verify("", nil, nil, nil)
-
-	if assert.Error(t, err) {
-		assert.Equal(t, &InvalidSignature{"Signature cannot be empty"}, err)
-	}
+func TestEIP191VerifyTampered(t *testing.T) {
+	priv, addr := makeWallet(t)
+	_, otherAddr := makeWallet(t)
+	m, _ := InitMessage(testDomain, addr, testURI, testNonce, testOptions)
+	hash := m.EIP191Hash()
+	sig, _ := crypto.Sign(hash.Bytes(), priv)
+	sig[64] += 27
+	m2, _ := InitMessage(testDomain, otherAddr, testURI, testNonce, testOptions)
+	_, err := m2.VerifyEIP191(hexutil.Encode(sig))
+	assert.Error(t, err)
 }
 
-func createWallet(t *testing.T) (*ecdsa.PrivateKey, string) {
-	privateKey, err := crypto.GenerateKey()
-	assert.Nil(t, err)
-
-	publicKey := privateKey.Public()
-	publicKeyECDSA, _ := publicKey.(*ecdsa.PublicKey)
-	address := crypto.PubkeyToAddress(*publicKeyECDSA).Hex()
-
-	return privateKey, address
-}
-
-func TestValidateNotBefore(t *testing.T) {
-	privateKey, address := createWallet(t)
-
-	message, err := InitMessage(domain, address, uri, GenerateNonce(), map[string]interface{}{
-		"notBefore": time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339),
-	})
-	assert.Nil(t, err)
-	prepare := message.String()
-
-	hash := crypto.Keccak256Hash([]byte(prepare))
-	signature, err := crypto.Sign(hash.Bytes(), privateKey)
-
-	assert.Nil(t, err)
-
-	_, err = message.Verify(hexutil.Encode(signature), nil, nil, nil)
-
-	if assert.Error(t, err) {
-		assert.Equal(t, &InvalidMessage{"Message not yet valid"}, err)
-	}
-}
-
-func TestValidateExpirationTime(t *testing.T) {
-	privateKey, address := createWallet(t)
-
-	message, err := InitMessage(domain, address, uri, GenerateNonce(), map[string]interface{}{
+func TestExpired(t *testing.T) {
+	priv, addr := makeWallet(t)
+	m, err := InitMessage(testDomain, addr, testURI, GenerateNonce(), map[string]interface{}{
 		"expirationTime": time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339),
 	})
-	assert.Nil(t, err)
-	prepare := message.String()
+	require.NoError(t, err)
+	hash := crypto.Keccak256Hash([]byte(m.String()))
+	sig, _ := crypto.Sign(hash.Bytes(), priv)
+	_, err = m.Verify(hexutil.Encode(sig), nil, nil, nil)
+	assert.Error(t, err)
+	var e *Error
+	assert.ErrorAs(t, err, &e)
+	assert.Equal(t, ErrExpiredMessage, e.Type)
+}
 
-	hash := crypto.Keccak256Hash([]byte(prepare))
-	signature, err := crypto.Sign(hash.Bytes(), privateKey)
+func TestNotYetValid(t *testing.T) {
+	priv, addr := makeWallet(t)
+	m, err := InitMessage(testDomain, addr, testURI, GenerateNonce(), map[string]interface{}{
+		"notBefore": time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339),
+	})
+	require.NoError(t, err)
+	hash := crypto.Keccak256Hash([]byte(m.String()))
+	sig, _ := crypto.Sign(hash.Bytes(), priv)
+	_, err = m.Verify(hexutil.Encode(sig), nil, nil, nil)
+	assert.Error(t, err)
+	var e *Error
+	assert.ErrorAs(t, err, &e)
+	assert.Equal(t, ErrNotYetValidMessage, e.Type)
+}
 
-	assert.Nil(t, err)
+func makeWallet(t *testing.T) (*ecdsa.PrivateKey, string) {
+	t.Helper()
+	priv, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	pub := priv.Public().(*ecdsa.PublicKey)
+	return priv, crypto.PubkeyToAddress(*pub).Hex()
+}
 
-	_, err = message.Verify(hexutil.Encode(signature), nil, nil, nil)
+// --- shared test-vectors integration -----------------------------------
 
-	if assert.Error(t, err) {
-		assert.Equal(t, &ExpiredMessage{"Message expired"}, err)
+const vectorsRoot = "test-vectors/vectors"
+
+func loadJSON(t *testing.T, name string) map[string]interface{} {
+	t.Helper()
+	path := filepath.Join(vectorsRoot, name)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
 	}
+	var out map[string]interface{}
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
 }
 
-func TestValidate(t *testing.T) {
-	privateKey, address := createWallet(t)
-
-	message, err := InitMessage(domain, address, uri, nonce, options)
-	assert.Nil(t, err)
-
-	hash := message.eip191Hash()
-	signature, err := crypto.Sign(hash.Bytes(), privateKey)
-	signature[64] += 27
-
-	assert.Nil(t, err)
-
-	_, err = message.Verify(hexutil.Encode(signature), nil, nil, nil)
-
-	assert.Nil(t, err)
-}
-
-func TestValidateTampered(t *testing.T) {
-	privateKey, address := createWallet(t)
-	_, otherAddress := createWallet(t)
-
-	message, err := InitMessage(domain, address, uri, nonce, options)
-	assert.Nil(t, err)
-
-	hash := message.eip191Hash()
-	signature, err := crypto.Sign(hash.Bytes(), privateKey)
-	signature[64] += 27
-
-	assert.Nil(t, err)
-
-	message, err = InitMessage(domain, otherAddress, uri, nonce, options)
-	assert.Nil(t, err)
-	_, err = message.Verify(hexutil.Encode(signature), nil, nil, nil)
-
-	if assert.Error(t, err) {
-		assert.Equal(t, &InvalidSignature{"Signer address must match message address"}, err)
-	}
-}
-
-func assertCase(t *testing.T, fields map[string]interface{}, parsed interface{}, key string) {
-	if field, ok := fields[key]; ok {
-		assert.Equal(t, field, parsed, "%s should be %s", key, field)
-	}
-}
-
-func parsingNegative(t *testing.T, cases map[string]interface{}) {
-	for name, message := range cases {
-		_, err := ParseMessage(message.(string))
-		assert.Error(t, err, name)
-	}
-}
-
-func parsingPositive(t *testing.T, cases map[string]interface{}) {
+func TestVectorsParsingPositive(t *testing.T) {
+	cases := loadJSON(t, "parsing/parsing_positive.json")
 	for name, v := range cases {
-		data := v.(map[string]interface{})
-		message := data["message"].(string)
-		fields := data["fields"].(map[string]interface{})
-		parsed, err := parseMessage(message)
-		assert.Nil(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			data := v.(map[string]interface{})
+			msg := data["message"].(string)
+			fields := data["fields"].(map[string]interface{})
+			m, err := ParseMessage(msg)
+			require.NoError(t, err)
 
-		assertCase(t, fields, parsed["domain"].(string), "domain")
-		assertCase(t, fields, parsed["address"].(string), "address")
-		assertCase(t, fields, parsed["uri"].(string), "uri")
-		assertCase(t, fields, parsed["version"].(string), "version")
+			assertField(t, fields, "domain", m.Domain)
+			assertField(t, fields, "address", addressWithOriginalCase(m))
+			assertField(t, fields, "uri", m.URI)
+			assertField(t, fields, "version", m.Version)
+			assert.Equal(t, int(fields["chainId"].(float64)), m.ChainID)
+			assertField(t, fields, "nonce", m.Nonce)
+			assertField(t, fields, "issuedAt", m.IssuedAt)
 
-		parsedChainId, _ := strconv.Atoi(parsed["chainId"].(string))
-		expectedChainId := int(fields["chainId"].(float64))
-		assert.Equal(t, expectedChainId, parsedChainId, "chainId should be %s", expectedChainId)
+			if s, ok := fields["statement"]; ok && s != nil {
+				require.NotNil(t, m.Statement)
+				assert.Equal(t, s.(string), *m.Statement)
+			}
+			if s, ok := fields["scheme"]; ok && s != nil {
+				require.NotNil(t, m.Scheme)
+				assert.Equal(t, s.(string), *m.Scheme)
+			}
+			if r, ok := fields["resources"]; ok {
+				arr := r.([]interface{})
+				expected := make([]string, len(arr))
+				for i, it := range arr {
+					expected[i] = it.(string)
+				}
+				assert.Equal(t, expected, m.Resources)
+			}
 
-		assertCase(t, fields, parsed["issuedAt"].(string), "issuedAt")
-
-		if val, ok := parsed["statement"]; ok {
-			assertCase(t, fields, val.(string), "statement")
-		}
-
-		if val, ok := parsed["nonce"]; ok {
-			assertCase(t, fields, val.(string), "nonce")
-		}
-
-		constructed, err := ParseMessage(message)
-		assert.Nil(t, err)
-		assert.Equal(t, constructed.String(), message)
+			// Roundtrip: the message must re-render exactly as given.
+			assert.Equal(t, msg, m.String())
+		})
 	}
 }
 
-func contains(s []string, str string) bool {
-	for _, v := range s {
-		if v == str {
-			return true
-		}
+func TestVectorsParsingNegative(t *testing.T) {
+	cases := loadJSON(t, "parsing/parsing_negative.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseMessage(v.(string))
+			assert.Error(t, err, "%s should have failed parse", name)
+		})
+	}
+}
+
+func TestVectorsParsingWarnings(t *testing.T) {
+	cases := loadJSON(t, "parsing/parsing_warnings.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			data := v.(map[string]interface{})
+			msg := data["message"].(string)
+			expected := int(data["expectedWarnings"].(float64))
+			m, err := ParseMessage(msg)
+			require.NoError(t, err)
+			assert.Len(t, m.Warnings, expected)
+		})
+	}
+}
+
+func TestVectorsGrammarValidSpecification(t *testing.T) {
+	cases := loadJSON(t, "grammar/valid_specification.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			data := v.(map[string]interface{})
+			msg := data["msg"].(string)
+			items := data["items"].(map[string]interface{})
+
+			m, err := ParseMessage(msg)
+			require.NoError(t, err)
+
+			// statement: null / "" / non-empty
+			if s, ok := items["statement"]; ok {
+				if s == nil {
+					assert.Nil(t, m.Statement)
+				} else {
+					require.NotNil(t, m.Statement, "expected non-nil statement for %s", name)
+					assert.Equal(t, s.(string), *m.Statement)
+				}
+			}
+			// requestId: null / "" / non-empty
+			if r, ok := items["requestId"]; ok {
+				if r == nil {
+					assert.Nil(t, m.RequestID)
+				} else {
+					require.NotNil(t, m.RequestID)
+					assert.Equal(t, r.(string), *m.RequestID)
+				}
+			}
+			// resources: null (absent) / [] / non-empty
+			if r, ok := items["resources"]; ok {
+				if r == nil {
+					assert.Nil(t, m.Resources)
+				} else {
+					arr := r.([]interface{})
+					expected := make([]string, len(arr))
+					for i, it := range arr {
+						expected[i] = it.(string)
+					}
+					require.NotNil(t, m.Resources, "expected non-nil resources for %s", name)
+					assert.Equal(t, expected, m.Resources)
+				}
+			}
+
+			// Full roundtrip
+			assert.Equal(t, msg, m.String())
+		})
+	}
+}
+
+func TestVectorsGrammarValidURIs(t *testing.T) {
+	cases := loadJSON(t, "grammar/valid_uris.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			data := v.(map[string]interface{})
+			msg := data["msg"].(string)
+			m, err := ParseMessage(msg)
+			require.NoError(t, err)
+			_ = m
+		})
+	}
+}
+
+func TestVectorsGrammarInvalidURIs(t *testing.T) {
+	cases := loadJSON(t, "grammar/invalid_uris.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseMessage(v.(string))
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestVectorsGrammarValidResources(t *testing.T) {
+	cases := loadJSON(t, "grammar/valid_resources.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			data := v.(map[string]interface{})
+			msg := data["msg"].(string)
+			m, err := ParseMessage(msg)
+			require.NoError(t, err)
+
+			arr := data["resources"].([]interface{})
+			expected := make([]string, len(arr))
+			for i, it := range arr {
+				expected[i] = it.(string)
+			}
+			assert.Equal(t, expected, m.Resources)
+		})
+	}
+}
+
+func TestVectorsGrammarInvalidResources(t *testing.T) {
+	cases := loadJSON(t, "grammar/invalid_resources.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseMessage(v.(string))
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestVectorsGrammarValidChars(t *testing.T) {
+	cases := loadJSON(t, "grammar/valid_chars.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			data := v.(map[string]interface{})
+			rule := data["rule"].(string)
+			input := data["input"].(string)
+			ok := validateGrammarRule(rule, input)
+			assert.True(t, ok, "rule %s should accept %q", rule, input)
+		})
+	}
+}
+
+func TestVectorsGrammarInvalidChars(t *testing.T) {
+	cases := loadJSON(t, "grammar/invalid_chars.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			data := v.(map[string]interface{})
+			rule := data["rule"].(string)
+			input := data["input"].(string)
+			ok := validateGrammarRule(rule, input)
+			assert.False(t, ok, "rule %s should reject %q", rule, input)
+		})
+	}
+}
+
+// validateGrammarRule exposes ABNF-rule validation to the char-test vectors.
+func validateGrammarRule(rule, input string) bool {
+	switch rule {
+	case "scheme":
+		return isValidScheme(input)
+	case "statement":
+		return len(input) > 0 && isValidStatement(input)
+	case "pct-encoded":
+		return pPctEncoded(input, 0) == len(input)
+	case "userinfo":
+		return pUserinfo(input, 0) == len(input)
+	case "IPvFuture":
+		return pIPvFuture(input, 0, len(input))
+	case "reg-name":
+		return pRegName(input, 0) == len(input)
+	case "segment-nz":
+		return pSegmentNZ(input, 0) == len(input)
+	case "fragment":
+		return pQueryOrFragment(input, 0) == len(input)
 	}
 	return false
 }
 
-func verificationNegative(t *testing.T, cases map[string]interface{}) {
+func TestVectorsVerificationPositive(t *testing.T) {
+	cases := loadJSON(t, "verification/verification_positive.json")
 	for name, v := range cases {
-		data := v.(map[string]interface{})
-		message, err := InitMessage(
-			data["domain"].(string),
-			data["address"].(string),
-			data["uri"].(string),
-			data["nonce"].(string),
-			data,
-		)
-		if contains([]string{"invalid issuedAt", "invalid expirationTime", "invalid notBefore"}, name) {
-			assert.Error(t, err, name)
-			continue
-		} else {
-			assert.Nil(t, err, name)
-		}
+		t.Run(name, func(t *testing.T) {
+			data := v.(map[string]interface{})
+			m, err := InitMessage(
+				data["domain"].(string),
+				data["address"].(string),
+				data["uri"].(string),
+				data["nonce"].(string),
+				data,
+			)
+			require.NoError(t, err)
 
-		var domainBinding *string
-		if val, ok := data["domainBinding"]; ok {
-			value := val.(string)
-			domainBinding = &value
-		}
-
-		var matchNonce *string
-		if val, ok := data["matchNonce"]; ok {
-			value := val.(string)
-			matchNonce = &value
-		}
-
-		var timestamp *time.Time
-		if val, ok := data["time"]; ok {
-			parsed, err := iso8601.ParseString(val.(string))
-			assert.Nil(t, err)
-			timestamp = &parsed
-		}
-
-		_, err = message.Verify(data["signature"].(string), domainBinding, matchNonce, timestamp)
-
-		assert.Error(t, err, name)
+			var timestamp *time.Time
+			if val, ok := data["time"]; ok {
+				tp, err := parseISO8601(val.(string))
+				require.NoError(t, err)
+				timestamp = &tp
+			}
+			_, err = m.Verify(data["signature"].(string), nil, nil, timestamp)
+			assert.NoError(t, err)
+		})
 	}
 }
 
-func verificationPositive(t *testing.T, cases map[string]interface{}) {
+func TestVectorsVerificationNegative(t *testing.T) {
+	cases := loadJSON(t, "verification/verification_negative.json")
 	for name, v := range cases {
-		data := v.(map[string]interface{})
-		message, err := InitMessage(
-			data["domain"].(string),
-			data["address"].(string),
-			data["uri"].(string),
-			data["nonce"].(string),
-			data,
-		)
-		assert.Nil(t, err)
+		t.Run(name, func(t *testing.T) {
+			data := v.(map[string]interface{})
+			m, err := InitMessage(
+				data["domain"].(string),
+				data["address"].(string),
+				data["uri"].(string),
+				data["nonce"].(string),
+				data,
+			)
+			// Vectors with invalid time fields are expected to fail at InitMessage.
+			if name == "invalid issuedAt" || name == "invalid expirationTime" || name == "invalid notBefore" {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
 
-		var timestamp *time.Time
-		if val, ok := data["time"]; ok {
-			parsed, err := iso8601.ParseString(val.(string))
-			assert.Nil(t, err)
-			timestamp = &parsed
-		}
+			var domainBinding, matchNonce *string
+			if val, ok := data["domainBinding"]; ok {
+				s := val.(string)
+				domainBinding = &s
+			}
+			if val, ok := data["matchNonce"]; ok {
+				s := val.(string)
+				matchNonce = &s
+			}
+			var timestamp *time.Time
+			if val, ok := data["time"]; ok {
+				tp, perr := parseISO8601(val.(string))
+				require.NoError(t, perr)
+				timestamp = &tp
+			}
 
-		_, err = message.Verify(data["signature"].(string), nil, nil, timestamp)
-
-		assert.Nil(t, err, name)
+			_, err = m.Verify(data["signature"].(string), domainBinding, matchNonce, timestamp)
+			assert.Error(t, err, "%s should fail verification", name)
+		})
 	}
 }
 
-func TestGlobalTestVector(t *testing.T) {
-	files := make(map[string]*os.File, 4)
-	for test, filename := range map[string]string{
-		"parsing-negative":      "siwe-js/test/parsing_negative.json",
-		"parsing-positive":      "siwe-js/test/parsing_positive.json",
-		"verification-negative": "siwe-js/test/verification_negative.json",
-		"verification-positive": "siwe-js/test/verification_positive.json",
-	} {
-		file, err := os.Open(filename)
-		assert.Nil(t, err)
-		files[test] = file
-		defer file.Close()
+func TestVectorsObjectsMessageObjects(t *testing.T) {
+	cases := loadJSON(t, "objects/message_objects.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			data := v.(map[string]interface{})
+			obj := data["msg"].(map[string]interface{})
+			errString := data["error"].(string)
+			m, err := messageFromObject(obj)
+			if errString == "none" {
+				require.NoError(t, err, "case %s unexpectedly errored", name)
+				if w, ok := data["expectedWarnings"]; ok {
+					assert.Len(t, m.Warnings, int(w.(float64)))
+				}
+			} else {
+				assert.Error(t, err)
+			}
+		})
 	}
+}
 
-	for test, file := range files {
-		data, _ := ioutil.ReadAll(file)
-
-		var result map[string]interface{}
-		err := json.Unmarshal([]byte(data), &result)
-		assert.Nil(t, err)
-
-		switch test {
-		case "parsing-negative":
-			parsingNegative(t, result)
-		case "parsing-positive":
-			parsingPositive(t, result)
-		case "verification-negative":
-			verificationNegative(t, result)
-		case "verification-positive":
-			verificationPositive(t, result)
-		}
+func TestVectorsObjectsParsingNegative(t *testing.T) {
+	cases := loadJSON(t, "objects/parsing_negative_objects.json")
+	for name, v := range cases {
+		t.Run(name, func(t *testing.T) {
+			obj := v.(map[string]interface{})
+			_, err := messageFromObject(obj)
+			assert.Error(t, err)
+		})
 	}
+}
+
+// messageFromObject builds a Message from a JSON field object, performing the
+// same validations as the string parser.
+func messageFromObject(fields map[string]interface{}) (*Message, error) {
+	domain, ok := fields["domain"].(string)
+	if !ok {
+		return nil, newError(ErrInvalidDomain)
+	}
+	address, ok := fields["address"].(string)
+	if !ok {
+		return nil, newError(ErrInvalidAddress)
+	}
+	uri, ok := fields["uri"].(string)
+	if !ok {
+		return nil, newError(ErrInvalidURI)
+	}
+	nonce, ok := fields["nonce"].(string)
+	if !ok {
+		return nil, newError(ErrInvalidNonce)
+	}
+	// Require all the mandatory fields exist
+	if _, ok := fields["version"]; !ok {
+		return nil, newError(ErrInvalidMessageVersion)
+	}
+	if _, ok := fields["chainId"]; !ok {
+		return nil, newError(ErrUnableToParseMessage)
+	}
+	if _, ok := fields["issuedAt"]; !ok {
+		return nil, newError(ErrUnableToParseMessage)
+	}
+	return InitMessage(domain, address, uri, nonce, fields)
+}
+
+// assertField compares fields[key] to got when the key is present in the
+// expected JSON object; missing keys are ignored.
+func assertField(t *testing.T, fields map[string]interface{}, key, got string) {
+	t.Helper()
+	if v, ok := fields[key]; ok && v != nil {
+		assert.Equal(t, v, got, "field %s", key)
+	}
+}
+
+// addressWithOriginalCase returns the message's address as it would appear in
+// the source message. When AddressRaw is set we emit that exact hex; otherwise
+// we emit the EIP-55 checksummed form.
+func addressWithOriginalCase(m *Message) string {
+	if m.AddressRaw != nil {
+		return "0x" + *m.AddressRaw
+	}
+	return eip55(m.Address)
+}
+
+// Sanity check: the deprecated ExpiredMessage/InvalidSignature types still
+// exist for callers that match on them via errors.As.
+func TestLegacyErrorTypesPreserved(t *testing.T) {
+	_ = fmt.Sprintf("%s", (&ExpiredMessage{"x"}).Error())
+	_ = fmt.Sprintf("%s", (&InvalidSignature{"x"}).Error())
+	_ = fmt.Sprintf("%s", (&InvalidMessage{"x"}).Error())
 }

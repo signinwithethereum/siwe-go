@@ -1,9 +1,16 @@
+// Package siwe implements Sign in with Ethereum (EIP-4361).
+//
+// This is a Go port of the canonical TypeScript library
+// (@signinwithethereum/siwe). It supports message parsing, construction,
+// EIP-191 signature verification, and (opt-in) EIP-1271 contract-wallet
+// verification through an external signer interface.
 package siwe
 
 import (
+	"context"
 	"crypto/ecdsa"
+	"encoding/hex"
 	"fmt"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -13,371 +20,433 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
-func buildAuthority(uri *url.URL) string {
-	authority := uri.Host
-	if uri.User != nil {
-		authority = fmt.Sprintf("%s@%s", uri.User.String(), authority)
-	}
-	return authority
+// NewMessage constructs a Message from explicit fields, applying the same
+// validation as ParseMessage. Optional fields are passed via the options map
+// with the same keys as the TS/Python APIs (`statement`, `chainId`,
+// `issuedAt`, `expirationTime`, `notBefore`, `requestId`, `resources`,
+// `scheme`). Values may be typed (int, string, *string, []string, time.Time)
+// or passed through from JSON decoding (float64 for numbers).
+func NewMessage(domain, address, uri, nonce string, options map[string]interface{}) (*Message, error) {
+	return InitMessage(domain, address, uri, nonce, options)
 }
 
-func validateDomain(domain *string) (bool, error) {
-	if isEmpty(domain) {
-		return false, &InvalidMessage{"`domain` must not be empty"}
-	}
-
-	validateDomain, err := url.Parse(fmt.Sprintf("https://%s", *domain))
-	if err != nil {
-		return false, &InvalidMessage{"Invalid format for field `domain`"}
-	}
-
-	authority := buildAuthority(validateDomain)
-	if authority != *domain {
-		return false, &InvalidMessage{"Invalid format for field `domain`"}
-	}
-
-	return true, nil
-}
-
-func validateURI(uri *string) (*url.URL, error) {
-	if isEmpty(uri) {
-		return nil, &InvalidMessage{"`uri` must not be empty"}
-	}
-
-	validateURI, err := url.Parse(*uri)
-	if err != nil {
-		return nil, &InvalidMessage{"Invalid format for field `uri`"}
-	}
-
-	return validateURI, nil
-}
-
-// InitMessage creates a Message object with the provided parameters
+// InitMessage is retained for backward compatibility; prefer NewMessage.
 func InitMessage(domain, address, uri, nonce string, options map[string]interface{}) (*Message, error) {
-	if ok, err := validateDomain(&domain); !ok {
+	m := &Message{
+		Domain:  domain,
+		URI:     uri,
+		Version: "1",
+		Nonce:   nonce,
+		ChainID: 1,
+	}
+
+	if v, ok := options["version"]; ok {
+		s, err := asString(v, "version")
+		if err != nil {
+			return nil, err
+		}
+		if s != nil {
+			m.Version = *s
+		}
+	}
+
+	// address: accept with 0x prefix, validate EIP-55 where applicable.
+	if err := applyAddress(m, address); err != nil {
 		return nil, err
 	}
 
-	if isEmpty(&address) {
-		return nil, &InvalidMessage{"`address` must not be empty"}
+	if v, ok := options["scheme"]; ok {
+		s, err := asString(v, "scheme")
+		if err != nil {
+			return nil, err
+		}
+		if s != nil {
+			m.Scheme = s
+		}
 	}
 
-	validateURI, err := validateURI(&uri)
-	if err != nil {
+	if v, ok := options["statement"]; ok {
+		s, err := asString(v, "statement")
+		if err != nil {
+			return nil, err
+		}
+		m.Statement = s
+	}
+
+	if v, ok := options["chainId"]; ok {
+		c, err := asInt(v, "chainId")
+		if err != nil {
+			return nil, err
+		}
+		m.ChainID = c
+	}
+
+	if v, ok := options["issuedAt"]; ok {
+		t, err := asTimestamp(v, "issuedAt")
+		if err != nil {
+			return nil, err
+		}
+		if t != nil {
+			m.IssuedAt = *t
+		}
+	}
+	if m.IssuedAt == "" {
+		m.IssuedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	}
+
+	if v, ok := options["expirationTime"]; ok {
+		t, err := asTimestamp(v, "expirationTime")
+		if err != nil {
+			return nil, err
+		}
+		m.ExpirationTime = t
+	}
+
+	if v, ok := options["notBefore"]; ok {
+		t, err := asTimestamp(v, "notBefore")
+		if err != nil {
+			return nil, err
+		}
+		m.NotBefore = t
+	}
+
+	if v, ok := options["requestId"]; ok {
+		s, err := asString(v, "requestId")
+		if err != nil {
+			return nil, err
+		}
+		m.RequestID = s
+	}
+
+	if v, ok := options["resources"]; ok {
+		rs, err := asStrings(v, "resources")
+		if err != nil {
+			return nil, err
+		}
+		if rs != nil {
+			m.Resources = rs
+			m.resourcesSet = true
+		}
+	}
+
+	if err := m.Validate(); err != nil {
 		return nil, err
 	}
+	return m, nil
+}
 
-	if isEmpty(&nonce) {
-		return nil, &InvalidMessage{"`nonce` must not be empty"}
+func applyAddress(m *Message, address string) error {
+	if address == "" {
+		return newErrorWith(ErrInvalidAddress, "0x + 40 hex", "")
 	}
-
-	var statement *string
-	if val, ok := options["statement"]; ok {
-		value := val.(string)
-		statement = &value
+	if !strings.HasPrefix(address, "0x") || len(address) != 42 {
+		return newErrorWith(ErrInvalidAddress, "0x + 40 hex", address)
 	}
+	hexPart := address[2:]
+	for i := 0; i < len(hexPart); i++ {
+		if !isHEXDIG(hexPart[i]) {
+			return newErrorWith(ErrInvalidAddress, "hex characters", address)
+		}
+	}
+	b, err := hex.DecodeString(hexPart)
+	if err != nil || len(b) != 20 {
+		return newErrorWith(ErrInvalidAddress, "valid hex", address)
+	}
+	copy(m.Address[:], b)
+	switch classifyAddressCase(hexPart) {
+	case "mixed":
+		if !isEIP55(address) {
+			return newErrorWith(ErrInvalidAddress, "EIP-55 checksum", address)
+		}
+	case "upper", "lower":
+		raw := hexPart
+		m.AddressRaw = &raw
+		m.Warnings = append(m.Warnings, fmt.Sprintf("address is not EIP-55 checksummed - %s", address))
+	}
+	return nil
+}
 
-	var chainId int
-	if val, ok := options["chainId"]; ok {
-		switch val.(type) {
-		case float64:
-			chainId = int(val.(float64))
-		case int:
-			chainId = val.(int)
-		case string:
-			parsed, err := strconv.Atoi(val.(string))
-			if err != nil {
-				return nil, &InvalidMessage{"Invalid format for field `chainId`, must be an integer"}
+// Option type coercions to support JSON-decoded inputs and typed inputs alike.
+
+func asString(v interface{}, key string) (*string, error) {
+	switch x := v.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		s := x
+		return &s, nil
+	case *string:
+		return copyStringPtr(x), nil
+	}
+	return nil, newErrorWith(ErrInvalidParams, "string for "+key, fmt.Sprintf("%T", v))
+}
+
+func asInt(v interface{}, key string) (int, error) {
+	switch x := v.(type) {
+	case int:
+		return x, nil
+	case int64:
+		return int(x), nil
+	case float64:
+		return int(x), nil
+	case string:
+		n, err := strconv.Atoi(x)
+		if err != nil {
+			return 0, newErrorWith(ErrInvalidParams, "integer for "+key, x)
+		}
+		return n, nil
+	}
+	return 0, newErrorWith(ErrInvalidParams, "integer for "+key, fmt.Sprintf("%T", v))
+}
+
+func asTimestamp(v interface{}, key string) (*string, error) {
+	switch x := v.(type) {
+	case nil:
+		return nil, nil
+	case time.Time:
+		s := x.UTC().Format("2006-01-02T15:04:05.000Z")
+		return &s, nil
+	case *time.Time:
+		if x == nil {
+			return nil, nil
+		}
+		s := x.UTC().Format("2006-01-02T15:04:05.000Z")
+		return &s, nil
+	case string:
+		if !isValidISO8601(x) {
+			return nil, newErrorWith(ErrInvalidTimeFormat, "ISO 8601 for "+key, x)
+		}
+		s := x
+		return &s, nil
+	case *string:
+		if x == nil {
+			return nil, nil
+		}
+		if !isValidISO8601(*x) {
+			return nil, newErrorWith(ErrInvalidTimeFormat, "ISO 8601 for "+key, *x)
+		}
+		s := *x
+		return &s, nil
+	}
+	return nil, newErrorWith(ErrInvalidParams, "ISO 8601 string or time.Time for "+key, fmt.Sprintf("%T", v))
+}
+
+func asStrings(v interface{}, key string) ([]string, error) {
+	switch x := v.(type) {
+	case nil:
+		return nil, nil
+	case []string:
+		out := make([]string, len(x))
+		copy(out, x)
+		return out, nil
+	case []interface{}:
+		out := make([]string, len(x))
+		for i, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				return nil, newErrorWith(ErrInvalidParams, "string in "+key, fmt.Sprintf("%T", item))
 			}
-			chainId = parsed
-		default:
-			return nil, &InvalidMessage{"`chainId` must be a string or a integer"}
+			out[i] = s
 		}
-	} else {
-		chainId = 1
+		return out, nil
 	}
-
-	var issuedAt string
-	timestamp, err := parseTimestamp(options, "issuedAt")
-	if err != nil {
-		return nil, err
-	}
-
-	if timestamp != nil {
-		issuedAt = *timestamp
-	} else {
-		issuedAt = time.Now().UTC().Format(time.RFC3339)
-	}
-
-	var expirationTime *string
-	timestamp, err = parseTimestamp(options, "expirationTime")
-	if err != nil {
-		return nil, err
-	}
-
-	if timestamp != nil {
-		expirationTime = timestamp
-	}
-
-	var notBefore *string
-	timestamp, err = parseTimestamp(options, "notBefore")
-	if err != nil {
-		return nil, err
-	}
-
-	if timestamp != nil {
-		notBefore = timestamp
-	}
-
-	var requestID *string
-	if val, ok := isStringAndNotEmpty(options, "requestId"); ok {
-		requestID = val
-	}
-
-	var resources []url.URL
-	if val, ok := options["resources"]; ok {
-		switch val.(type) {
-		case []url.URL:
-			resources = val.([]url.URL)
-		default:
-			return nil, &InvalidMessage{"`resources` must be a []url.URL"}
-		}
-	}
-
-	return &Message{
-		domain:  domain,
-		address: common.HexToAddress(address),
-		uri:     *validateURI,
-		version: "1",
-
-		statement: statement,
-		nonce:     nonce,
-		chainID:   chainId,
-
-		issuedAt:       issuedAt,
-		expirationTime: expirationTime,
-		notBefore:      notBefore,
-
-		requestID: requestID,
-		resources: resources,
-	}, nil
+	return nil, newErrorWith(ErrInvalidParams, "[]string for "+key, fmt.Sprintf("%T", v))
 }
 
-func parseMessage(message string) (map[string]interface{}, error) {
-	match := _SIWE_MESSAGE.FindStringSubmatch(message)
-
-	if match == nil {
-		return nil, &InvalidMessage{"Message could not be parsed"}
-	}
-
-	result := make(map[string]interface{})
-	for i, name := range _SIWE_MESSAGE.SubexpNames() {
-		if i != 0 && name != "" && match[i] != "" {
-			result[name] = match[i]
-		}
-	}
-
-	if _, ok := result["domain"]; !ok {
-		return nil, &InvalidMessage{"`domain` must not be empty"}
-	}
-	domain := result["domain"].(string)
-	if ok, err := validateDomain(&domain); !ok {
-		return nil, err
-	}
-
-	if _, ok := result["uri"]; !ok {
-		return nil, &InvalidMessage{"`domain` must not be empty"}
-	}
-	uri := result["uri"].(string)
-	if _, err := validateURI(&uri); err != nil {
-		return nil, err
-	}
-
-	originalAddress := result["address"].(string)
-	parsedAddress := common.HexToAddress(originalAddress)
-	if originalAddress != parsedAddress.String() {
-		return nil, &InvalidMessage{"Address must be in EIP-55 format"}
-	}
-
-	if val, ok := result["resources"]; ok {
-		resources := strings.Split(val.(string), "\n- ")[1:]
-		validateResources := make([]url.URL, len(resources))
-		for i, resource := range resources {
-			validateResource, err := url.Parse(resource)
-			if err != nil {
-				return nil, &InvalidMessage{fmt.Sprintf("Invalid format for field `resources` at position %d", i)}
-			}
-			validateResources[i] = *validateResource
-		}
-		result["resources"] = validateResources
-	}
-
-	return result, nil
-}
-
-// ParseMessage returns a Message object by parsing an EIP-4361 formatted string
-func ParseMessage(message string) (*Message, error) {
-	result, err := parseMessage(message)
-	if err != nil {
-		return nil, err
-	}
-
-	parsed, err := InitMessage(
-		result["domain"].(string),
-		result["address"].(string),
-		result["uri"].(string),
-		result["nonce"].(string),
-		result,
-	)
-
-	if err != nil {
-		return nil, err
-	}
-
-	return parsed, nil
-}
-
-func (m *Message) eip191Hash() common.Hash {
-	// Ref: https://stackoverflow.com/questions/49085737/geth-ecrecover-invalid-signature-recovery-id
+// EIP191Hash returns the EIP-191 personal-message hash of the prepared message.
+func (m *Message) EIP191Hash() common.Hash {
 	data := []byte(m.String())
-	msg := fmt.Sprintf("\x19Ethereum Signed Message:\n%d%s", len(data), data)
-	return crypto.Keccak256Hash([]byte(msg))
+	return crypto.Keccak256Hash([]byte(fmt.Sprintf("\x19Ethereum Signed Message:\n%d%s", len(data), data)))
 }
 
-// ValidNow validates the time constraints of the message at current time.
-func (m *Message) ValidNow() (bool, error) {
-	return m.ValidAt(time.Now().UTC())
-}
+// eip191Hash is kept for backward compatibility (lowercase name referenced by old tests).
+func (m *Message) eip191Hash() common.Hash { return m.EIP191Hash() }
 
-// ValidAt validates the time constraints of the message at a specific point in time.
-func (m *Message) ValidAt(when time.Time) (bool, error) {
-	if m.expirationTime != nil {
-		if when.After(*m.getExpirationTime()) {
-			return false, &ExpiredMessage{"Message expired"}
-		}
-	}
-
-	if m.notBefore != nil {
-		if when.Before(*m.getNotBefore()) {
-			return false, &InvalidMessage{"Message not yet valid"}
-		}
-	}
-
-	return true, nil
-}
-
-// VerifyEIP191 validates the integrity of the object by matching it's signature.
+// VerifyEIP191 verifies a 65-byte EOA signature (hex encoded, with or without 0x
+// prefix) against the message. Returns the recovered ECDSA public key on success.
 func (m *Message) VerifyEIP191(signature string) (*ecdsa.PublicKey, error) {
-	if isEmpty(&signature) {
-		return nil, &InvalidSignature{"Signature cannot be empty"}
+	if signature == "" {
+		return nil, newErrorWith(ErrInvalidSignature, "signature", "")
 	}
-
-	sigBytes, err := hexutil.Decode(signature)
+	sig, err := hexutil.Decode(signatureEnsurePrefix(signature))
 	if err != nil {
-		return nil, &InvalidSignature{"Failed to decode signature"}
+		return nil, newErrorWith(ErrInvalidSignature, "hex-encoded signature", signature)
 	}
-
-	// Ref:https://github.com/ethereum/go-ethereum/blob/55599ee95d4151a2502465e0afc7c47bd1acba77/internal/ethapi/api.go#L442
-	sigBytes[64] %= 27
-	if sigBytes[64] != 0 && sigBytes[64] != 1 {
-		return nil, &InvalidSignature{"Invalid signature recovery byte"}
+	if len(sig) != 65 {
+		return nil, newErrorWith(ErrInvalidSignature, "65-byte signature", fmt.Sprintf("%d bytes", len(sig)))
 	}
-
-	pkey, err := crypto.SigToPub(m.eip191Hash().Bytes(), sigBytes)
+	// Normalize the recovery byte: accept 27/28 or 0/1.
+	sig[64] %= 27
+	if sig[64] > 1 {
+		return nil, newErrorWith(ErrInvalidSignature, "valid recovery byte", fmt.Sprintf("%d", sig[64]))
+	}
+	pub, err := crypto.SigToPub(m.EIP191Hash().Bytes(), sig)
 	if err != nil {
-		return nil, &InvalidSignature{"Failed to recover public key from signature"}
+		return nil, newErrorWith(ErrInvalidSignature, "recoverable signature", signature)
 	}
-
-	address := crypto.PubkeyToAddress(*pkey)
-
-	if address != m.address {
-		return nil, &InvalidSignature{"Signer address must match message address"}
+	if crypto.PubkeyToAddress(*pub) != m.Address {
+		return nil, newErrorWith(ErrInvalidSignature, m.Address.Hex(), crypto.PubkeyToAddress(*pub).Hex())
 	}
-
-	return pkey, nil
+	return pub, nil
 }
 
-// Verify validates time constraints and integrity of the object by matching it's signature.
-func (m *Message) Verify(signature string, domain *string, nonce *string, timestamp *time.Time) (*ecdsa.PublicKey, error) {
-	var err error
+func signatureEnsurePrefix(s string) string {
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		return s
+	}
+	return "0x" + s
+}
 
-	if timestamp != nil {
-		_, err = m.ValidAt(*timestamp)
-	} else {
-		_, err = m.ValidNow()
+// VerifyParams carries optional binding checks performed during Verify.
+type VerifyParams struct {
+	// Scheme binding. If non-nil, the message's scheme must match exactly.
+	Scheme *string
+	// Domain binding. Required.
+	Domain *string
+	// Nonce binding. Required.
+	Nonce *string
+	// URI binding. Optional (required in strict mode).
+	URI *string
+	// ChainID binding. Optional (required in strict mode).
+	ChainID *int
+	// RequestID binding. Optional.
+	RequestID *string
+	// Timestamp for time-window checks. Nil uses the current time.
+	Time *time.Time
+}
+
+// VerifyOptions configures verification.
+type VerifyOptions struct {
+	// ContractVerifier, if non-nil, is consulted for EIP-1271 / EIP-6492
+	// contract-wallet signatures when the ECDSA recovery path does not match.
+	ContractVerifier ContractSignatureVerifier
+	// Strict additionally requires URI and ChainID bindings.
+	Strict bool
+}
+
+// ContractSignatureVerifier is the pluggable backend for smart-contract wallet
+// signature verification (EIP-1271 and EIP-6492). The Go library does not
+// ship a built-in RPC client because choice of client (ethclient, web3go,
+// gnosis-safe-sdk, etc.) is environment-specific; implementations typically
+// wrap go-ethereum's ethclient.
+type ContractSignatureVerifier interface {
+	// VerifyContractSignature reports whether `sig` is a valid signature of
+	// `hash` (the EIP-191 prehash) for `address` on `chainID`. Implementations
+	// should return (false, err) for transport errors distinct from a simple
+	// "not valid" result.
+	VerifyContractSignature(ctx context.Context, address common.Address, hash common.Hash, sig []byte, chainID int) (bool, error)
+}
+
+// VerifyResult is returned by Verify. ECDSAPublicKey is populated on a
+// successful EOA recovery; ContractVerified is true when EIP-1271/6492
+// verification succeeded.
+type VerifyResult struct {
+	ECDSAPublicKey   *ecdsa.PublicKey
+	ContractVerified bool
+}
+
+// VerifyWith runs full verification (binding checks + signature) using the
+// supplied params and options. The signature is a hex string (with or without
+// 0x prefix).
+func (m *Message) VerifyWith(ctx context.Context, signature string, params VerifyParams, opts VerifyOptions) (*VerifyResult, error) {
+	if params.Domain == nil {
+		return nil, newError(ErrMissingDomain)
+	}
+	if params.Nonce == nil {
+		return nil, newError(ErrMissingNonce)
+	}
+	if opts.Strict {
+		if params.URI == nil {
+			return nil, newError(ErrMissingURI)
+		}
+		if params.ChainID == nil {
+			return nil, newError(ErrMissingChainID)
+		}
 	}
 
-	if err != nil {
+	if params.Scheme != nil {
+		got := ""
+		if m.Scheme != nil {
+			got = *m.Scheme
+		}
+		if *params.Scheme != got {
+			return nil, newErrorWith(ErrSchemeMismatch, *params.Scheme, got)
+		}
+	}
+	if *params.Domain != m.Domain {
+		return nil, newErrorWith(ErrDomainMismatch, *params.Domain, m.Domain)
+	}
+	if *params.Nonce != m.Nonce {
+		return nil, newErrorWith(ErrNonceMismatch, *params.Nonce, m.Nonce)
+	}
+	if params.URI != nil && *params.URI != m.URI {
+		return nil, newErrorWith(ErrURIMismatch, *params.URI, m.URI)
+	}
+	if params.ChainID != nil && *params.ChainID != m.ChainID {
+		return nil, newErrorWith(ErrChainIDMismatch, strconv.Itoa(*params.ChainID), strconv.Itoa(m.ChainID))
+	}
+	if params.RequestID != nil {
+		got := ""
+		if m.RequestID != nil {
+			got = *m.RequestID
+		}
+		if *params.RequestID != got {
+			return nil, newErrorWith(ErrRequestIDMismatch, *params.RequestID, got)
+		}
+	}
+
+	// Time window
+	when := time.Now().UTC()
+	if params.Time != nil {
+		when = *params.Time
+	}
+	if _, err := m.ValidAt(when); err != nil {
 		return nil, err
 	}
 
-	if domain != nil {
-		if m.GetDomain() != *domain {
-			return nil, &InvalidSignature{"Message domain doesn't match"}
-		}
+	// Try EOA recovery first for 65-byte signatures.
+	pub, eoaErr := m.VerifyEIP191(signature)
+	if eoaErr == nil {
+		return &VerifyResult{ECDSAPublicKey: pub}, nil
 	}
 
-	if nonce != nil {
-		if m.GetNonce() != *nonce {
-			return nil, &InvalidSignature{"Message nonce doesn't match"}
+	// Fall back to contract-wallet verification if configured.
+	if opts.ContractVerifier != nil {
+		sig, err := hexutil.Decode(signatureEnsurePrefix(signature))
+		if err != nil {
+			return nil, newErrorWith(ErrInvalidSignature, "hex-encoded signature", signature)
+		}
+		ok, err := opts.ContractVerifier.VerifyContractSignature(ctx, m.Address, m.EIP191Hash(), sig, m.ChainID)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return &VerifyResult{ContractVerified: true}, nil
 		}
 	}
-
-	return m.VerifyEIP191(signature)
+	return nil, eoaErr
 }
 
-func (m *Message) prepareMessage() string {
-	greeting := fmt.Sprintf("%s wants you to sign in with your Ethereum account:", m.domain)
-	headerArr := []string{greeting, m.address.String()}
-
-	if isEmpty(m.statement) {
-		headerArr = append(headerArr, "\n")
+// Verify is retained for backward compatibility with the previous signature
+// `Verify(signature, domain, nonce, timestamp)`. Prefer VerifyWith for full
+// functionality.
+func (m *Message) Verify(signature string, domain *string, nonce *string, timestamp *time.Time) (*ecdsa.PublicKey, error) {
+	// Legacy callers pass nil for domain/nonce; match prior behavior by only
+	// enforcing time/window checks and EOA recovery.
+	if timestamp != nil {
+		if _, err := m.ValidAt(*timestamp); err != nil {
+			return nil, err
+		}
 	} else {
-		headerArr = append(headerArr, fmt.Sprintf("\n%s\n", *m.statement))
-	}
-
-	header := strings.Join(headerArr, "\n")
-
-	uri := fmt.Sprintf("URI: %s", m.uri.String())
-	version := fmt.Sprintf("Version: %s", m.version)
-	chainId := fmt.Sprintf("Chain ID: %d", m.chainID)
-	nonce := fmt.Sprintf("Nonce: %s", m.nonce)
-	issuedAt := fmt.Sprintf("Issued At: %s", m.issuedAt)
-
-	bodyArr := []string{uri, version, chainId, nonce, issuedAt}
-
-	if !isEmpty(m.expirationTime) {
-		value := fmt.Sprintf("Expiration Time: %s", *m.expirationTime)
-		bodyArr = append(bodyArr, value)
-	}
-
-	if !isEmpty(m.notBefore) {
-		value := fmt.Sprintf("Not Before: %s", *m.notBefore)
-		bodyArr = append(bodyArr, value)
-	}
-
-	if !isEmpty(m.requestID) {
-		value := fmt.Sprintf("Request ID: %s", *m.requestID)
-		bodyArr = append(bodyArr, value)
-	}
-
-	if len(m.resources) > 0 {
-		resourcesArr := make([]string, len(m.resources))
-		for i, v := range m.resources {
-			resourcesArr[i] = fmt.Sprintf("- %s", v.String())
+		if _, err := m.ValidNow(); err != nil {
+			return nil, err
 		}
-
-		resources := strings.Join(resourcesArr, "\n")
-		value := fmt.Sprintf("Resources:\n%s", resources)
-
-		bodyArr = append(bodyArr, value)
 	}
-
-	body := strings.Join(bodyArr, "\n")
-
-	return strings.Join([]string{header, body}, "\n")
-}
-
-func (m *Message) String() string {
-	return m.prepareMessage()
+	if domain != nil && *domain != m.Domain {
+		return nil, newErrorWith(ErrDomainMismatch, *domain, m.Domain)
+	}
+	if nonce != nil && *nonce != m.Nonce {
+		return nil, newErrorWith(ErrNonceMismatch, *nonce, m.Nonce)
+	}
+	return m.VerifyEIP191(signature)
 }

@@ -1,129 +1,146 @@
-# Sign-In with Ethereum
+# Sign in with Ethereum (Go)
 
-This package provides a pure Go implementation of EIP-4361: Sign In With Ethereum.
+Pure-Go implementation of [EIP-4361: Sign in with Ethereum](https://eips.ethereum.org/EIPS/eip-4361).
 
-## Installation
+This package is maintained by the Ethereum Identity Foundation alongside the
+canonical TypeScript, Python, and Rust libraries. All implementations share
+the same [test vectors](https://github.com/signinwithethereum/test-vectors),
+ensuring byte-for-byte parity across languages.
 
-SIWE can be easily installed in any Go project by running:
+## Install
 
 ```bash
-go get -u github.com/spruceid/siwe-go
+go get github.com/signinwithethereum/siwe-go
 ```
 
 ## Usage
 
-SIWE exposes a Message struct which implements EIP-4361.
-
-### Parsing a SIWE Message
-
-Parsing is done via the `siwe.ParseMessage` function:
+### Parsing a message
 
 ```go
-var message *siwe.Message
-var err error
-
-message, err = siwe.ParseMessage(messageStr)
-```
-
-The function will return a nil pointer and an error if
-there was an issue while parsing.
-
-### Verifying and Authenticating a SIWE Message
-
-Verification and Authentication is performed via EIP-191,
-using the address field of the Message as the expected signer.
-This returns the Ethereum public key of the signer:
-
-```go
-var publicKey *ecdsa.PublicKey
-var err error
-
-publicKey, err = message.VerifyEIP191(signature)
-```
-
-The time constraints (expiry and not-before) can also be
-validated, at current or particular times:
-
-```go
-var message *siwe.Message
-
-if message.ValidNow() {
-  // ...
-}
-
-// equivalent to
-
-if message.ValidAt(time.Now().UTC()) {
-  // ...
+m, err := siwe.ParseMessage(messageStr)
+if err != nil {
+    // parse error (structured *siwe.Error)
 }
 ```
 
-Combined verification of time constraints and authentication
-can be done in a single call with verify:
+Any non-fatal issues are surfaced via `m.Warnings` — for example, parsing
+an address that is not EIP-55 checksummed emits a warning but still succeeds.
+
+### Constructing a message
 
 ```go
-var publicKey *ecdsa.PublicKey
-var err error
-
-// Optional domain and nonce variable to be matched against the
-// built message struct being verified
-var optionalDomain *string
-var optionalNonce *string
-
-// Optional timestamp variable to verify at any point
-// in time, by default it will use `time.Now()`
-var optionalTimestamp *time.Time
-
-publicKey, err = message.Verify(signature, optionalDomain, optionalNonce, optionalTimestamp)
-
-// If you won't be using domain and nonce matching and want
-// to verify the message at current time, it's
-// safe to pass `nil` in these arguments
-publicKey, err = message.Verify(signature, nil, nil, nil)
+m, err := siwe.InitMessage(
+    "example.com",                             // domain
+    "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", // address
+    "https://example.com",                     // uri
+    siwe.GenerateNonce(),                      // nonce
+    map[string]interface{}{
+        "statement":      "Example statement for SIWE",
+        "chainId":        1,
+        "expirationTime": time.Now().Add(24 * time.Hour),
+        "requestId":      "req-1234",
+        "resources":      []string{"https://example.com/resources/1"},
+    },
+)
 ```
 
-### Serialization of a SIWE Message
+Serialize for signing with `m.String()`. EIP-191 pre-hash is available via
+`m.EIP191Hash()` if you want to sign directly.
 
-Message instances can also be serialized as their EIP-4361
-string representations via the `String` method:
+### Verifying
+
+`VerifyEIP191` returns the recovered public key for a valid EOA signature:
 
 ```go
-fmt.Printf("%s", message.String())
+pub, err := m.VerifyEIP191(signatureHex)
 ```
 
-## Signing Messages from Go code
-
-To sign messages directly from Go code, you will need to do it
-like shown below to correctly follow the `personal_sign` format.
+`VerifyWith` performs full verification including time, domain, nonce, URI,
+chain-id, and request-id bindings, plus optional contract-wallet fallback:
 
 ```go
-func signHash(data []byte) common.Hash {
-	msg := fmt.Sprintf("\x19Ethereum Signed Message:\n%d%s", len(data), data)
-	return crypto.Keccak256Hash([]byte(msg))
+res, err := m.VerifyWith(ctx, signature, siwe.VerifyParams{
+    Domain: &domain,
+    Nonce:  &nonce,
+    URI:    &uri,
+    ChainID: &chainID,
+}, siwe.VerifyOptions{
+    Strict: true, // require URI + ChainID bindings
+})
+```
+
+### Smart-contract wallet signatures (EIP-1271 / EIP-6492)
+
+Wire any go-ethereum–compatible caller (`*ethclient.Client` implements the
+`EthCaller` interface) into `VerifyOptions.ContractVerifier`:
+
+```go
+import "github.com/ethereum/go-ethereum/ethclient"
+
+cl, _ := ethclient.Dial("https://mainnet.infura.io/v3/...")
+verifier := siwe.NewEthCallerVerifier(cl)
+
+res, err := m.VerifyWith(ctx, signature, siwe.VerifyParams{
+    Domain: &domain,
+    Nonce:  &nonce,
+}, siwe.VerifyOptions{
+    ContractVerifier: verifier,
+})
+```
+
+EOA recovery is attempted first; if it fails, the verifier is consulted via
+`isValidSignature(bytes32,bytes)` per EIP-1271. Signatures carrying the
+EIP-6492 magic suffix have the wrapper stripped before the EIP-1271 call, so
+already-deployed contract wallets succeed; full universal-validator
+counterfactual deployment is out of scope and should be wired externally if
+required.
+
+### Time constraints
+
+```go
+ok, err := m.ValidNow()        // current time
+ok, err  = m.ValidAt(when)     // specific point
+```
+
+### Signing from Go
+
+```go
+hash := m.EIP191Hash()
+sig, err := crypto.Sign(hash.Bytes(), privateKey)
+if err != nil { /* ... */ }
+sig[64] += 27 // normalize recovery byte for Ethereum wallets
+hexSig := hexutil.Encode(sig)
+```
+
+## Error handling
+
+All errors returned by this package are `*siwe.Error` with a machine-readable
+`Type` field corresponding to the `SiweErrorType` codes used by the canonical
+TypeScript library. Match with `errors.As`:
+
+```go
+var e *siwe.Error
+if errors.As(err, &e) {
+    switch e.Type {
+    case siwe.ErrExpiredMessage:
+    case siwe.ErrNonceMismatch:
+    // ...
+    }
 }
-
-func signMessage(message string, privateKey *ecdsa.PrivateKey) ([]byte, error) {
-	sign := signHash([]byte(message))
-	signature, err := crypto.Sign(sign.Bytes(), privateKey)
-
-	if err != nil {
-		return nil, err
-	}
-
-	signature[64] += 27
-	return signature, nil
-}
 ```
 
-## Disclaimer 
+The legacy `*siwe.ExpiredMessage`, `*siwe.InvalidMessage`, `*siwe.InvalidSignature`
+types are retained as empty shims for callers that match on them with
+`errors.As`; new code should use `*siwe.Error`.
 
-Our Go library for Sign-In with Ethereum has not yet undergone a formal security 
-audit. We welcome continued feedback on the usability, architecture, and security 
-of this implementation.
+## See also
 
-## See Also
+- [SIWE TypeScript (canonical)](https://github.com/signinwithethereum/siwe)
+- [SIWE Python](https://github.com/signinwithethereum/siwe-py)
+- [SIWE Rust](https://github.com/signinwithethereum/siwe-rs)
+- [EIP-4361 specification](https://eips.ethereum.org/EIPS/eip-4361)
 
-- [Sign-In with Ethereum: TypeScript](https://github.com/spruceid/siwe)
-- [Example SIWE application: login.xyz](https://login.xyz)
-- [EIP-4361 Specification Draft](https://eips.ethereum.org/EIPS/eip-4361)
-- [EIP-191 Specification](https://eips.ethereum.org/EIPS/eip-191)
+## License
+
+Dual-licensed under MIT and Apache-2.0.

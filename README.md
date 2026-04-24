@@ -57,17 +57,17 @@ pub, err := m.VerifyEIP191(signatureHex)
 ```
 
 `VerifyWith` performs full verification including time, domain, nonce, URI,
-chain-id, and request-id bindings, plus optional contract-wallet fallback:
+chain-id, and request-id bindings, plus optional contract-wallet fallback.
+It fails closed: `Domain`, `Nonce`, `URI`, and `ChainID` are all required and
+must match the message exactly.
 
 ```go
 res, err := m.VerifyWith(ctx, signature, siwe.VerifyParams{
-    Domain: &domain,
-    Nonce:  &nonce,
-    URI:    &uri,
+    Domain:  &domain,
+    Nonce:   &nonce,
+    URI:     &uri,
     ChainID: &chainID,
-}, siwe.VerifyOptions{
-    Strict: true, // require URI + ChainID bindings
-})
+}, siwe.VerifyOptions{})
 ```
 
 ### Smart-contract wallet signatures (EIP-1271 / EIP-6492)
@@ -82,8 +82,10 @@ cl, _ := ethclient.Dial("https://mainnet.infura.io/v3/...")
 verifier := siwe.NewEthCallerVerifier(cl)
 
 res, err := m.VerifyWith(ctx, signature, siwe.VerifyParams{
-    Domain: &domain,
-    Nonce:  &nonce,
+    Domain:  &domain,
+    Nonce:   &nonce,
+    URI:     &uri,
+    ChainID: &chainID,
 }, siwe.VerifyOptions{
     ContractVerifier: verifier,
 })

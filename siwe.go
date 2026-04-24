@@ -259,9 +259,6 @@ func (m *Message) EIP191Hash() common.Hash {
 	return crypto.Keccak256Hash([]byte(fmt.Sprintf("\x19Ethereum Signed Message:\n%d%s", len(data), data)))
 }
 
-// eip191Hash is kept for backward compatibility (lowercase name referenced by old tests).
-func (m *Message) eip191Hash() common.Hash { return m.EIP191Hash() }
-
 // VerifyEIP191 verifies a 65-byte EOA signature (hex encoded, with or without 0x
 // prefix) against the message. Returns the recovered ECDSA public key on success.
 func (m *Message) VerifyEIP191(signature string) (*ecdsa.PublicKey, error) {
@@ -297,7 +294,12 @@ func signatureEnsurePrefix(s string) string {
 	return "0x" + s
 }
 
-// VerifyParams carries optional binding checks performed during Verify.
+// VerifyParams carries the binding checks performed during VerifyWith.
+//
+// Per ERC-4361 § Verifying a signed Message, the message MUST be checked
+// against expected values after parsing. This library treats Domain, Nonce,
+// URI, and ChainID as required: callers must supply what they expect and the
+// message's fields must match exactly. Scheme and RequestID remain optional.
 type VerifyParams struct {
 	// Scheme binding. If non-nil, the message's scheme must match exactly.
 	Scheme *string
@@ -305,9 +307,9 @@ type VerifyParams struct {
 	Domain *string
 	// Nonce binding. Required.
 	Nonce *string
-	// URI binding. Optional (required in strict mode).
+	// URI binding. Required.
 	URI *string
-	// ChainID binding. Optional (required in strict mode).
+	// ChainID binding. Required.
 	ChainID *int
 	// RequestID binding. Optional.
 	RequestID *string
@@ -320,8 +322,6 @@ type VerifyOptions struct {
 	// ContractVerifier, if non-nil, is consulted for EIP-1271 / EIP-6492
 	// contract-wallet signatures when the ECDSA recovery path does not match.
 	ContractVerifier ContractSignatureVerifier
-	// Strict additionally requires URI and ChainID bindings.
-	Strict bool
 }
 
 // ContractSignatureVerifier is the pluggable backend for smart-contract wallet
@@ -348,6 +348,12 @@ type VerifyResult struct {
 // VerifyWith runs full verification (binding checks + signature) using the
 // supplied params and options. The signature is a hex string (with or without
 // 0x prefix).
+//
+// The high-level API fails closed: Domain, Nonce, URI, and ChainID bindings
+// are mandatory and must match the message exactly. If a relying party does
+// not yet know what to expect for a field, it cannot safely call this method.
+// For signature-only checks without binding enforcement, use VerifyEIP191
+// (EOA) or a ContractSignatureVerifier directly.
 func (m *Message) VerifyWith(ctx context.Context, signature string, params VerifyParams, opts VerifyOptions) (*VerifyResult, error) {
 	if params.Domain == nil {
 		return nil, newError(ErrMissingDomain)
@@ -355,13 +361,11 @@ func (m *Message) VerifyWith(ctx context.Context, signature string, params Verif
 	if params.Nonce == nil {
 		return nil, newError(ErrMissingNonce)
 	}
-	if opts.Strict {
-		if params.URI == nil {
-			return nil, newError(ErrMissingURI)
-		}
-		if params.ChainID == nil {
-			return nil, newError(ErrMissingChainID)
-		}
+	if params.URI == nil {
+		return nil, newError(ErrMissingURI)
+	}
+	if params.ChainID == nil {
+		return nil, newError(ErrMissingChainID)
 	}
 
 	if params.Scheme != nil {
@@ -379,10 +383,10 @@ func (m *Message) VerifyWith(ctx context.Context, signature string, params Verif
 	if *params.Nonce != m.Nonce {
 		return nil, newErrorWith(ErrNonceMismatch, *params.Nonce, m.Nonce)
 	}
-	if params.URI != nil && *params.URI != m.URI {
+	if *params.URI != m.URI {
 		return nil, newErrorWith(ErrURIMismatch, *params.URI, m.URI)
 	}
-	if params.ChainID != nil && *params.ChainID != m.ChainID {
+	if *params.ChainID != m.ChainID {
 		return nil, newErrorWith(ErrChainIDMismatch, strconv.Itoa(*params.ChainID), strconv.Itoa(m.ChainID))
 	}
 	if params.RequestID != nil {
@@ -427,26 +431,3 @@ func (m *Message) VerifyWith(ctx context.Context, signature string, params Verif
 	return nil, eoaErr
 }
 
-// Verify is retained for backward compatibility with the previous signature
-// `Verify(signature, domain, nonce, timestamp)`. Prefer VerifyWith for full
-// functionality.
-func (m *Message) Verify(signature string, domain *string, nonce *string, timestamp *time.Time) (*ecdsa.PublicKey, error) {
-	// Legacy callers pass nil for domain/nonce; match prior behavior by only
-	// enforcing time/window checks and EOA recovery.
-	if timestamp != nil {
-		if _, err := m.ValidAt(*timestamp); err != nil {
-			return nil, err
-		}
-	} else {
-		if _, err := m.ValidNow(); err != nil {
-			return nil, err
-		}
-	}
-	if domain != nil && *domain != m.Domain {
-		return nil, newErrorWith(ErrDomainMismatch, *domain, m.Domain)
-	}
-	if nonce != nil && *nonce != m.Nonce {
-		return nil, newErrorWith(ErrNonceMismatch, *nonce, m.Nonce)
-	}
-	return m.VerifyEIP191(signature)
-}

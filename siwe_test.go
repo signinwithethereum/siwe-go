@@ -1,6 +1,7 @@
 package siwe
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"os"
@@ -118,6 +119,35 @@ func TestEIP191Verify(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestVerifyWithFailsClosed(t *testing.T) {
+	_, addr := makeWallet(t)
+	m, err := InitMessage(testDomain, addr, testURI, testNonce, testOptions)
+	require.NoError(t, err)
+
+	full := bindingsFor(m)
+	cases := []struct {
+		name    string
+		mutate  func(p *VerifyParams)
+		wantErr ErrorType
+	}{
+		{"missing domain", func(p *VerifyParams) { p.Domain = nil }, ErrMissingDomain},
+		{"missing nonce", func(p *VerifyParams) { p.Nonce = nil }, ErrMissingNonce},
+		{"missing uri", func(p *VerifyParams) { p.URI = nil }, ErrMissingURI},
+		{"missing chainID", func(p *VerifyParams) { p.ChainID = nil }, ErrMissingChainID},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := full
+			tc.mutate(&p)
+			_, err := m.VerifyWith(context.Background(), zeroSig, p, VerifyOptions{})
+			require.Error(t, err)
+			var e *Error
+			require.ErrorAs(t, err, &e)
+			assert.Equal(t, tc.wantErr, e.Type)
+		})
+	}
+}
+
 func TestEIP191VerifyTampered(t *testing.T) {
 	priv, addr := makeWallet(t)
 	_, otherAddr := makeWallet(t)
@@ -131,14 +161,12 @@ func TestEIP191VerifyTampered(t *testing.T) {
 }
 
 func TestExpired(t *testing.T) {
-	priv, addr := makeWallet(t)
+	_, addr := makeWallet(t)
 	m, err := InitMessage(testDomain, addr, testURI, GenerateNonce(), map[string]interface{}{
 		"expirationTime": time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339),
 	})
 	require.NoError(t, err)
-	hash := crypto.Keccak256Hash([]byte(m.String()))
-	sig, _ := crypto.Sign(hash.Bytes(), priv)
-	_, err = m.Verify(hexutil.Encode(sig), nil, nil, nil)
+	_, err = m.VerifyWith(context.Background(), zeroSig, bindingsFor(m), VerifyOptions{})
 	assert.Error(t, err)
 	var e *Error
 	assert.ErrorAs(t, err, &e)
@@ -146,18 +174,32 @@ func TestExpired(t *testing.T) {
 }
 
 func TestNotYetValid(t *testing.T) {
-	priv, addr := makeWallet(t)
+	_, addr := makeWallet(t)
 	m, err := InitMessage(testDomain, addr, testURI, GenerateNonce(), map[string]interface{}{
 		"notBefore": time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339),
 	})
 	require.NoError(t, err)
-	hash := crypto.Keccak256Hash([]byte(m.String()))
-	sig, _ := crypto.Sign(hash.Bytes(), priv)
-	_, err = m.Verify(hexutil.Encode(sig), nil, nil, nil)
+	_, err = m.VerifyWith(context.Background(), zeroSig, bindingsFor(m), VerifyOptions{})
 	assert.Error(t, err)
 	var e *Error
 	assert.ErrorAs(t, err, &e)
 	assert.Equal(t, ErrNotYetValidMessage, e.Type)
+}
+
+// zeroSig is an all-zero 65-byte signature. Tests that only exercise pre-
+// signature checks (bindings, time window) use this to bypass the need for a
+// real signature; signature verification never runs when an earlier check
+// fails.
+const zeroSig = "0x" +
+	"0000000000000000000000000000000000000000000000000000000000000000" +
+	"0000000000000000000000000000000000000000000000000000000000000000" +
+	"00"
+
+// bindingsFor returns VerifyParams that mirror the message's own fields, so
+// the binding checks pass and the later time/signature checks are exercised.
+func bindingsFor(m *Message) VerifyParams {
+	d, n, u, c := m.Domain, m.Nonce, m.URI, m.ChainID
+	return VerifyParams{Domain: &d, Nonce: &n, URI: &u, ChainID: &c}
 }
 
 func makeWallet(t *testing.T) (*ecdsa.PrivateKey, string) {
@@ -414,13 +456,13 @@ func TestVectorsVerificationPositive(t *testing.T) {
 			)
 			require.NoError(t, err)
 
-			var timestamp *time.Time
+			params := bindingsFor(m)
 			if val, ok := data["time"]; ok {
 				tp, err := parseISO8601(val.(string))
 				require.NoError(t, err)
-				timestamp = &tp
+				params.Time = &tp
 			}
-			_, err = m.Verify(data["signature"].(string), nil, nil, timestamp)
+			_, err = m.VerifyWith(context.Background(), data["signature"].(string), params, VerifyOptions{})
 			assert.NoError(t, err)
 		})
 	}
@@ -445,23 +487,22 @@ func TestVectorsVerificationNegative(t *testing.T) {
 			}
 			require.NoError(t, err)
 
-			var domainBinding, matchNonce *string
+			params := bindingsFor(m)
 			if val, ok := data["domainBinding"]; ok {
 				s := val.(string)
-				domainBinding = &s
+				params.Domain = &s
 			}
 			if val, ok := data["matchNonce"]; ok {
 				s := val.(string)
-				matchNonce = &s
+				params.Nonce = &s
 			}
-			var timestamp *time.Time
 			if val, ok := data["time"]; ok {
 				tp, perr := parseISO8601(val.(string))
 				require.NoError(t, perr)
-				timestamp = &tp
+				params.Time = &tp
 			}
 
-			_, err = m.Verify(data["signature"].(string), domainBinding, matchNonce, timestamp)
+			_, err = m.VerifyWith(context.Background(), data["signature"].(string), params, VerifyOptions{})
 			assert.Error(t, err, "%s should fail verification", name)
 		})
 	}

@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,6 +108,36 @@ func TestPrepareParseRoundtrip(t *testing.T) {
 	assert.Equal(t, s, parsed.String())
 }
 
+func TestParseRejectsNonCanonicalMessage(t *testing.T) {
+	m, err := InitMessage(testDomain, testAddressStr, testURI, testNonce, testOptions)
+	require.NoError(t, err)
+
+	cases := map[string]string{
+		"leading-zero chain ID": strings.Replace(m.String(), "Chain ID: 1", "Chain ID: 01", 1),
+		"trailing newline":      m.String() + "\n",
+	}
+	for name, msg := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseMessage(msg)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestStatementRejectsNonABNFChars(t *testing.T) {
+	for _, stmt := range []string{`"`, "%", `\`, "^"} {
+		t.Run(stmt, func(t *testing.T) {
+			_, err := InitMessage(testDomain, testAddressStr, testURI, testNonce, map[string]interface{}{
+				"statement": stmt,
+			})
+			require.Error(t, err)
+			var e *Error
+			require.ErrorAs(t, err, &e)
+			assert.Equal(t, ErrInvalidStatement, e.Type)
+		})
+	}
+}
+
 func TestEIP191Verify(t *testing.T) {
 	privateKey, addressHex := makeWallet(t)
 	m, err := InitMessage(testDomain, addressHex, testURI, testNonce, testOptions)
@@ -117,6 +149,57 @@ func TestEIP191Verify(t *testing.T) {
 	sig[64] += 27
 	_, err = m.VerifyEIP191(hexutil.Encode(sig))
 	assert.NoError(t, err)
+}
+
+func TestEIP191VerifyAcceptsCompactRecoveryByte(t *testing.T) {
+	privateKey, addressHex := makeWallet(t)
+	m, err := InitMessage(testDomain, addressHex, testURI, testNonce, testOptions)
+	require.NoError(t, err)
+
+	sig, err := crypto.Sign(m.EIP191Hash().Bytes(), privateKey)
+	require.NoError(t, err)
+	_, err = m.VerifyEIP191(hexutil.Encode(sig))
+	assert.NoError(t, err)
+}
+
+func TestEIP191VerifyRejectsInvalidRecoveryByte(t *testing.T) {
+	privateKey, addressHex := makeWallet(t)
+	m, err := InitMessage(testDomain, addressHex, testURI, testNonce, testOptions)
+	require.NoError(t, err)
+
+	sig, err := crypto.Sign(m.EIP191Hash().Bytes(), privateKey)
+	require.NoError(t, err)
+	sig[64] = 54
+
+	_, err = m.VerifyEIP191(hexutil.Encode(sig))
+	require.Error(t, err)
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, ErrInvalidSignature, e.Type)
+}
+
+func TestEIP191VerifyRejectsHighSSignature(t *testing.T) {
+	privateKey, addressHex := makeWallet(t)
+	m, err := InitMessage(testDomain, addressHex, testURI, testNonce, testOptions)
+	require.NoError(t, err)
+
+	sig, err := crypto.Sign(m.EIP191Hash().Bytes(), privateKey)
+	require.NoError(t, err)
+	n := crypto.S256().Params().N
+	halfN := new(big.Int).Rsh(new(big.Int).Set(n), 1)
+	s := new(big.Int).SetBytes(sig[32:64])
+	highS := new(big.Int).Sub(n, s)
+	require.Positive(t, highS.Cmp(halfN))
+	copy(sig[32:64], make([]byte, 32))
+	highSBytes := highS.Bytes()
+	copy(sig[64-len(highSBytes):64], highSBytes)
+	sig[64] ^= 1
+
+	_, err = m.VerifyEIP191(hexutil.Encode(sig))
+	require.Error(t, err)
+	var e *Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, ErrInvalidSignature, e.Type)
 }
 
 func TestVerifyWithFailsClosed(t *testing.T) {
@@ -589,4 +672,3 @@ func addressWithOriginalCase(m *Message) string {
 	}
 	return eip55(m.Address)
 }
-

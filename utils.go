@@ -55,23 +55,27 @@ func isValidScheme(s string) bool {
 
 // isValidStatement validates the EIP-4361 ABNF statement rule. Per the ABNF:
 //
-//	statement = 1*( %d32-33 / %d35-36 / %d38-59 / %d61 / %d63-64 /
-//	                %d65-90 / %d91 / %d93 / %d95 / %d97-122 / %d126)
+//	statement = *( reserved / unreserved / " " )
 //
-// In effect: printable ASCII (0x20-0x7e) excluding backtick `, angle brackets,
-// braces, and pipe. Line breaks are disallowed. The empty string is also
-// permitted (see `empty-statement` in the grammar).
+// In effect: printable ASCII reserved and unreserved URI characters plus space.
+// Line breaks are disallowed. The empty string is permitted (see
+// `empty-statement` in the grammar).
 func isValidStatement(s string) bool {
 	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if b == '<' || b == '>' || b == '{' || b == '}' || b == '|' || b == '`' {
-			return false
-		}
-		if b < 0x20 || b > 0x7e {
+		if !isStatementChar(s[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+func isStatementChar(b byte) bool {
+	return isALPHA(b) || isDIGIT(b) ||
+		b == ' ' ||
+		b == ':' || b == '/' || b == '?' || b == '#' || b == '[' || b == ']' || b == '@' ||
+		b == '!' || b == '$' || b == '&' || b == '\'' || b == '(' || b == ')' || b == '*' ||
+		b == '+' || b == ',' || b == ';' || b == '=' ||
+		b == '-' || b == '.' || b == '_' || b == '~'
 }
 
 // isValidRequestID validates the EIP-4361 ABNF request-id rule (`*pchar`).

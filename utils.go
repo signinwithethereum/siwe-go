@@ -119,6 +119,23 @@ func parseISO8601(s string) (time.Time, error) {
 	return time.Parse(time.RFC3339Nano, norm)
 }
 
+// beforeTimestamp compares a nanosecond clock with a parsed RFC 3339 bound.
+// time.Parse truncates fractional digits beyond nanoseconds. At equality a
+// nonzero discarded digit means the signed instant is still in the future.
+func beforeTimestamp(when, bound time.Time, raw string) bool {
+	if !when.Equal(bound) {
+		return when.Before(bound)
+	}
+	_, fraction, ok := strings.Cut(raw, ".")
+	if !ok {
+		return false
+	}
+	if zone := strings.IndexAny(fraction, "Zz+-"); zone > 9 {
+		return strings.Trim(fraction[9:zone], "0") != ""
+	}
+	return false
+}
+
 // syntacticISO8601 checks YYYY-MM-DDTHH:MM:SS[.frac][Z|±HH:MM] shape quickly
 // before handing to time.Parse. Rejects garbage like "Wed Oct 05 ...".
 func syntacticISO8601(s string) bool {
@@ -168,7 +185,9 @@ func syntacticISO8601(s string) bool {
 		if i+6 != len(s) {
 			return false
 		}
-		return isDIGIT(s[i+1]) && isDIGIT(s[i+2]) && s[i+3] == ':' && isDIGIT(s[i+4]) && isDIGIT(s[i+5])
+		// time.Parse can normalize out-of-range offset components.
+		return isDIGIT(s[i+1]) && isDIGIT(s[i+2]) && s[i+1:i+3] <= "23" &&
+			s[i+3] == ':' && isDIGIT(s[i+4]) && isDIGIT(s[i+5]) && s[i+4:i+6] <= "59"
 	}
 	return false
 }

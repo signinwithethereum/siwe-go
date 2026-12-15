@@ -222,12 +222,16 @@ func (m *Message) ValidNow() (bool, error) { return m.ValidAt(time.Now().UTC()) 
 
 // ValidAt validates the time constraints at a specific point in time.
 func (m *Message) ValidAt(when time.Time) (bool, error) {
+	// Messages may be populated or changed without going through a constructor.
+	if !isValidISO8601(m.IssuedAt) {
+		return false, newErrorWith(ErrInvalidTimeFormat, "valid ISO 8601 issuedAt", m.IssuedAt)
+	}
 	if m.ExpirationTime != nil {
 		exp, err := parseISO8601(*m.ExpirationTime)
 		if err != nil {
 			return false, newErrorWith(ErrInvalidTimeFormat, "valid ISO 8601", *m.ExpirationTime)
 		}
-		if !when.Before(exp) {
+		if !beforeTimestamp(when, exp, *m.ExpirationTime) {
 			return false, newError(ErrExpiredMessage)
 		}
 	}
@@ -236,7 +240,7 @@ func (m *Message) ValidAt(when time.Time) (bool, error) {
 		if err != nil {
 			return false, newErrorWith(ErrInvalidTimeFormat, "valid ISO 8601", *m.NotBefore)
 		}
-		if when.Before(nbf) {
+		if beforeTimestamp(when, nbf, *m.NotBefore) {
 			return false, newError(ErrNotYetValidMessage)
 		}
 	}

@@ -28,6 +28,14 @@ type callResponse struct {
 	err error
 }
 
+type fakeRPCError struct {
+	code int
+	msg  string
+}
+
+func (e fakeRPCError) Error() string  { return e.msg }
+func (e fakeRPCError) ErrorCode() int { return e.code }
+
 func (f *fakeCaller) CallContract(_ context.Context, call ethereum.CallMsg, _ *big.Int) ([]byte, error) {
 	f.calls = append(f.calls, call)
 	if len(f.responses) == 0 {
@@ -103,18 +111,34 @@ func TestEIP6492ValidatorRejects(t *testing.T) {
 	assert.Len(t, caller.calls, 1)
 }
 
-func TestEIP6492ValidatorRPCErrorYieldsFalse(t *testing.T) {
+func TestEIP6492ValidatorRevertYieldsFalse(t *testing.T) {
 	addr := common.HexToAddress("0x71C7656EC7ab88b098defB751B7401B5f6d8976F")
 	hash := common.HexToHash("0xdeadbeef")
 	sig := wrapAs6492(bytes.Repeat([]byte{0xcc}, 65))
 
 	caller := &fakeCaller{
 		chainID:   big.NewInt(1),
-		responses: []callResponse{{err: errors.New("execution reverted")}},
+		responses: []callResponse{{err: fakeRPCError{code: 3, msg: "execution reverted"}}},
 	}
 	v := NewEthCallerVerifier(caller)
 	ok, err := v.VerifyContractSignature(context.Background(), addr, hash, sig, 1)
 	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.Len(t, caller.calls, 1)
+}
+
+func TestEIP6492ValidatorTransportErrorSurfaces(t *testing.T) {
+	addr := common.HexToAddress("0x71C7656EC7ab88b098defB751B7401B5f6d8976F")
+	hash := common.HexToHash("0xdeadbeef")
+	sig := wrapAs6492(bytes.Repeat([]byte{0xcc}, 65))
+
+	caller := &fakeCaller{
+		chainID:   big.NewInt(1),
+		responses: []callResponse{{err: errors.New("connection reset")}},
+	}
+	v := NewEthCallerVerifier(caller)
+	ok, err := v.VerifyContractSignature(context.Background(), addr, hash, sig, 1)
+	require.Error(t, err)
 	assert.False(t, ok)
 	assert.Len(t, caller.calls, 1)
 }
@@ -137,6 +161,36 @@ func TestEIP1271PlainSignatureUnchanged(t *testing.T) {
 	require.Len(t, caller.calls, 1)
 	require.NotNil(t, caller.calls[0].To)
 	assert.Equal(t, addr, *caller.calls[0].To)
+}
+
+func TestEIP1271RevertYieldsFalse(t *testing.T) {
+	addr := common.HexToAddress("0x71C7656EC7ab88b098defB751B7401B5f6d8976F")
+	hash := common.HexToHash("0xdeadbeef")
+	sig := bytes.Repeat([]byte{0xdd}, 65)
+
+	caller := &fakeCaller{
+		chainID:   big.NewInt(1),
+		responses: []callResponse{{err: fakeRPCError{code: 3, msg: "execution reverted"}}},
+	}
+	v := NewEthCallerVerifier(caller)
+	ok, err := v.VerifyContractSignature(context.Background(), addr, hash, sig, 1)
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestEIP1271TransportErrorSurfaces(t *testing.T) {
+	addr := common.HexToAddress("0x71C7656EC7ab88b098defB751B7401B5f6d8976F")
+	hash := common.HexToHash("0xdeadbeef")
+	sig := bytes.Repeat([]byte{0xdd}, 65)
+
+	caller := &fakeCaller{
+		chainID:   big.NewInt(1),
+		responses: []callResponse{{err: errors.New("connection reset")}},
+	}
+	v := NewEthCallerVerifier(caller)
+	ok, err := v.VerifyContractSignature(context.Background(), addr, hash, sig, 1)
+	require.Error(t, err)
+	assert.False(t, ok)
 }
 
 func TestIsEIP6492Signature(t *testing.T) {

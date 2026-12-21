@@ -21,16 +21,16 @@ func ParseMessage(s string) (*Message, error) {
 }
 
 const (
-	preamble  = " wants you to sign in with your Ethereum account:"
-	tagURI    = "URI: "
-	tagVer    = "Version: "
-	tagChain  = "Chain ID: "
-	tagNonce  = "Nonce: "
-	tagIAT    = "Issued At: "
-	tagExp    = "Expiration Time: "
-	tagNBF    = "Not Before: "
-	tagRID    = "Request ID: "
-	tagRes    = "Resources:"
+	preamble = " wants you to sign in with your Ethereum account:"
+	tagURI   = "URI: "
+	tagVer   = "Version: "
+	tagChain = "Chain ID: "
+	tagNonce = "Nonce: "
+	tagIAT   = "Issued At: "
+	tagExp   = "Expiration Time: "
+	tagNBF   = "Not Before: "
+	tagRID   = "Request ID: "
+	tagRes   = "Resources:"
 )
 
 func parseMessage(s string) (*Message, error) {
@@ -201,6 +201,9 @@ func parseMessage(s string) (*Message, error) {
 	if err != nil {
 		return nil, newErrorWith(ErrUnableToParseMessage, "integer chain ID", chainStr)
 	}
+	if len(chainStr) > 1 && chainStr[0] == '0' {
+		return nil, newErrorWith(ErrUnableToParseMessage, "canonical chain ID", chainStr)
+	}
 	m.ChainID = cid
 
 	// 7. Nonce
@@ -284,6 +287,10 @@ func parseMessage(s string) (*Message, error) {
 	if idx < len(lines) && m.Resources == nil {
 		// There was extra content after the last expected field.
 		return nil, newErrorWith(ErrUnableToParseMessage, "end of message", strings.Join(lines[idx:], "\n"))
+	}
+
+	if rendered := m.String(); rendered != s {
+		return nil, newErrorWith(ErrUnableToParseMessage, "canonical EIP-4361 message", "non-canonical serialization")
 	}
 
 	return m, nil

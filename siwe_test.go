@@ -3,9 +3,6 @@ package siwe
 import (
 	"context"
 	"crypto/ecdsa"
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,8 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// --- unit-ish tests -----------------------------------------------------
 
 const (
 	testDomain     = "example.com"
@@ -210,383 +205,55 @@ func makeWallet(t *testing.T) (*ecdsa.PrivateKey, string) {
 	return priv, crypto.PubkeyToAddress(*pub).Hex()
 }
 
-// --- shared test-vectors integration -----------------------------------
-
-const vectorsRoot = "test-vectors/vectors"
-
-func loadJSON(t *testing.T, name string) map[string]interface{} {
-	t.Helper()
-	path := filepath.Join(vectorsRoot, name)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("reading %s: %v", path, err)
-	}
-	var out map[string]interface{}
-	require.NoError(t, json.Unmarshal(raw, &out))
-	return out
-}
-
-func TestVectorsParsingPositive(t *testing.T) {
-	cases := loadJSON(t, "parsing/parsing_positive.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := v.(map[string]interface{})
-			msg := data["message"].(string)
-			fields := data["fields"].(map[string]interface{})
-			m, err := ParseMessage(msg)
-			require.NoError(t, err)
-
-			assertField(t, fields, "domain", m.Domain)
-			assertField(t, fields, "address", addressWithOriginalCase(m))
-			assertField(t, fields, "uri", m.URI)
-			assertField(t, fields, "version", m.Version)
-			assert.Equal(t, int(fields["chainId"].(float64)), m.ChainID)
-			assertField(t, fields, "nonce", m.Nonce)
-			assertField(t, fields, "issuedAt", m.IssuedAt)
-
-			if s, ok := fields["statement"]; ok && s != nil {
-				require.NotNil(t, m.Statement)
-				assert.Equal(t, s.(string), *m.Statement)
-			}
-			if s, ok := fields["scheme"]; ok && s != nil {
-				require.NotNil(t, m.Scheme)
-				assert.Equal(t, s.(string), *m.Scheme)
-			}
-			if r, ok := fields["resources"]; ok {
-				arr := r.([]interface{})
-				expected := make([]string, len(arr))
-				for i, it := range arr {
-					expected[i] = it.(string)
-				}
-				assert.Equal(t, expected, m.Resources)
-			}
-
-			// Roundtrip: the message must re-render exactly as given.
-			assert.Equal(t, msg, m.String())
-		})
-	}
-}
-
-func TestVectorsParsingNegative(t *testing.T) {
-	cases := loadJSON(t, "parsing/parsing_negative.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := ParseMessage(v.(string))
-			assert.Error(t, err, "%s should have failed parse", name)
-		})
-	}
-}
-
-func TestVectorsParsingWarnings(t *testing.T) {
-	cases := loadJSON(t, "parsing/parsing_warnings.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := v.(map[string]interface{})
-			msg := data["message"].(string)
-			expected := int(data["expectedWarnings"].(float64))
-			m, err := ParseMessage(msg)
-			require.NoError(t, err)
-			assert.Len(t, m.Warnings, expected)
-		})
-	}
-}
-
-func TestVectorsGrammarValidSpecification(t *testing.T) {
-	cases := loadJSON(t, "grammar/valid_specification.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := v.(map[string]interface{})
-			msg := data["msg"].(string)
-			items := data["items"].(map[string]interface{})
-
-			m, err := ParseMessage(msg)
-			require.NoError(t, err)
-
-			// statement: null / "" / non-empty
-			if s, ok := items["statement"]; ok {
-				if s == nil {
-					assert.Nil(t, m.Statement)
-				} else {
-					require.NotNil(t, m.Statement, "expected non-nil statement for %s", name)
-					assert.Equal(t, s.(string), *m.Statement)
-				}
-			}
-			// requestId: null / "" / non-empty
-			if r, ok := items["requestId"]; ok {
-				if r == nil {
-					assert.Nil(t, m.RequestID)
-				} else {
-					require.NotNil(t, m.RequestID)
-					assert.Equal(t, r.(string), *m.RequestID)
-				}
-			}
-			// resources: null (absent) / [] / non-empty
-			if r, ok := items["resources"]; ok {
-				if r == nil {
-					assert.Nil(t, m.Resources)
-				} else {
-					arr := r.([]interface{})
-					expected := make([]string, len(arr))
-					for i, it := range arr {
-						expected[i] = it.(string)
-					}
-					require.NotNil(t, m.Resources, "expected non-nil resources for %s", name)
-					assert.Equal(t, expected, m.Resources)
-				}
-			}
-
-			// Full roundtrip
-			assert.Equal(t, msg, m.String())
-		})
-	}
-}
-
-func TestVectorsGrammarValidURIs(t *testing.T) {
-	cases := loadJSON(t, "grammar/valid_uris.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := v.(map[string]interface{})
-			msg := data["msg"].(string)
-			m, err := ParseMessage(msg)
-			require.NoError(t, err)
-			_ = m
-		})
-	}
-}
-
-func TestVectorsGrammarInvalidURIs(t *testing.T) {
-	cases := loadJSON(t, "grammar/invalid_uris.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := ParseMessage(v.(string))
-			assert.Error(t, err)
-		})
-	}
-}
-
-func TestVectorsGrammarValidResources(t *testing.T) {
-	cases := loadJSON(t, "grammar/valid_resources.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := v.(map[string]interface{})
-			msg := data["msg"].(string)
-			m, err := ParseMessage(msg)
-			require.NoError(t, err)
-
-			arr := data["resources"].([]interface{})
-			expected := make([]string, len(arr))
-			for i, it := range arr {
-				expected[i] = it.(string)
-			}
-			assert.Equal(t, expected, m.Resources)
-		})
-	}
-}
-
-func TestVectorsGrammarInvalidResources(t *testing.T) {
-	cases := loadJSON(t, "grammar/invalid_resources.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := ParseMessage(v.(string))
-			assert.Error(t, err)
-		})
-	}
-}
-
-func TestVectorsGrammarValidChars(t *testing.T) {
-	cases := loadJSON(t, "grammar/valid_chars.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := v.(map[string]interface{})
-			rule := data["rule"].(string)
-			input := data["input"].(string)
-			ok := validateGrammarRule(rule, input)
-			assert.True(t, ok, "rule %s should accept %q", rule, input)
-		})
-	}
-}
-
-func TestVectorsGrammarInvalidChars(t *testing.T) {
-	cases := loadJSON(t, "grammar/invalid_chars.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := v.(map[string]interface{})
-			rule := data["rule"].(string)
-			input := data["input"].(string)
-			ok := validateGrammarRule(rule, input)
-			assert.False(t, ok, "rule %s should reject %q", rule, input)
-		})
-	}
-}
-
-// validateGrammarRule exposes ABNF-rule validation to the char-test vectors.
-func validateGrammarRule(rule, input string) bool {
-	switch rule {
-	case "scheme":
-		return isValidScheme(input)
-	case "statement":
-		return len(input) > 0 && isValidStatement(input)
-	case "pct-encoded":
-		return pPctEncoded(input, 0) == len(input)
-	case "userinfo":
-		return pUserinfo(input, 0) == len(input)
-	case "IPvFuture":
-		return pIPvFuture(input, 0, len(input))
-	case "reg-name":
-		return pRegName(input, 0) == len(input)
-	case "segment-nz":
-		return pSegmentNZ(input, 0) == len(input)
-	case "fragment":
-		return pQueryOrFragment(input, 0) == len(input)
-	}
-	return false
-}
-
-func TestVectorsVerificationPositive(t *testing.T) {
-	cases := loadJSON(t, "verification/verification_positive.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := v.(map[string]interface{})
-			m, err := InitMessage(
-				data["domain"].(string),
-				data["address"].(string),
-				data["uri"].(string),
-				data["nonce"].(string),
-				data,
-			)
-			require.NoError(t, err)
-
-			params := bindingsFor(m)
-			if val, ok := data["time"]; ok {
-				tp, err := parseISO8601(val.(string))
+func TestVerifyTimeFieldsAfterConstruction(t *testing.T) {
+	for _, field := range []string{"issuedAt", "expirationTime", "notBefore"} {
+		t.Run(field, func(t *testing.T) {
+			for _, invalid := range []string{
+				"", "not-a-date", "2024-02-29T00:00:00Z\n ", "2024-02-30T00:00:00Z",
+				"2024-02-29T00:00:00+00:60", "2024-02-29T00:00:00-24:00",
+			} {
+				m, err := InitMessage(testDomain, testAddressStr, testURI, testNonce, nil)
 				require.NoError(t, err)
-				params.Time = &tp
-			}
-			_, err = m.VerifyWith(context.Background(), data["signature"].(string), params, VerifyOptions{})
-			assert.NoError(t, err)
-		})
-	}
-}
-
-func TestVectorsVerificationNegative(t *testing.T) {
-	cases := loadJSON(t, "verification/verification_negative.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := v.(map[string]interface{})
-			m, err := InitMessage(
-				data["domain"].(string),
-				data["address"].(string),
-				data["uri"].(string),
-				data["nonce"].(string),
-				data,
-			)
-			// Vectors with invalid time fields are expected to fail at InitMessage.
-			if name == "invalid issuedAt" || name == "invalid expirationTime" || name == "invalid notBefore" {
-				assert.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-
-			params := bindingsFor(m)
-			if val, ok := data["domainBinding"]; ok {
-				s := val.(string)
-				params.Domain = &s
-			}
-			if val, ok := data["matchNonce"]; ok {
-				s := val.(string)
-				params.Nonce = &s
-			}
-			if val, ok := data["time"]; ok {
-				tp, perr := parseISO8601(val.(string))
-				require.NoError(t, perr)
-				params.Time = &tp
-			}
-
-			_, err = m.VerifyWith(context.Background(), data["signature"].(string), params, VerifyOptions{})
-			assert.Error(t, err, "%s should fail verification", name)
-		})
-	}
-}
-
-func TestVectorsObjectsMessageObjects(t *testing.T) {
-	cases := loadJSON(t, "objects/message_objects.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := v.(map[string]interface{})
-			obj := data["msg"].(map[string]interface{})
-			errString := data["error"].(string)
-			m, err := messageFromObject(obj)
-			if errString == "none" {
-				require.NoError(t, err, "case %s unexpectedly errored", name)
-				if w, ok := data["expectedWarnings"]; ok {
-					assert.Len(t, m.Warnings, int(w.(float64)))
+				switch field {
+				case "issuedAt":
+					m.IssuedAt = invalid
+				case "expirationTime":
+					m.ExpirationTime = &invalid
+				case "notBefore":
+					m.NotBefore = &invalid
 				}
-			} else {
-				assert.Error(t, err)
+				_, err = m.VerifyWith(context.Background(), "", bindingsFor(m), VerifyOptions{})
+				require.ErrorIs(t, err, &Error{Type: ErrInvalidTimeFormat}, "%s = %q", field, invalid)
 			}
 		})
 	}
 }
 
-func TestVectorsObjectsParsingNegative(t *testing.T) {
-	cases := loadJSON(t, "objects/parsing_negative_objects.json")
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			obj := v.(map[string]interface{})
-			_, err := messageFromObject(obj)
-			assert.Error(t, err)
-		})
-	}
+func TestValidityAtTimeBoundaries(t *testing.T) {
+	m, err := InitMessage(testDomain, testAddressStr, testURI, testNonce, map[string]interface{}{
+		"notBefore":      "2024-02-29T13:00:00+01:00",
+		"expirationTime": "2024-02-29T12:00:00.001Z",
+	})
+	require.NoError(t, err)
+	start := time.Date(2024, 2, 29, 12, 0, 0, 0, time.UTC)
+	ok, err := m.ValidAt(start)
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = m.ValidAt(start.Add(time.Millisecond))
+	require.ErrorIs(t, err, &Error{Type: ErrExpiredMessage})
 }
 
-// messageFromObject builds a Message from a JSON field object, performing the
-// same validations as the string parser.
-func messageFromObject(fields map[string]interface{}) (*Message, error) {
-	domain, ok := fields["domain"].(string)
-	if !ok {
-		return nil, newError(ErrInvalidDomain)
-	}
-	address, ok := fields["address"].(string)
-	if !ok {
-		return nil, newError(ErrInvalidAddress)
-	}
-	uri, ok := fields["uri"].(string)
-	if !ok {
-		return nil, newError(ErrInvalidURI)
-	}
-	nonce, ok := fields["nonce"].(string)
-	if !ok {
-		return nil, newError(ErrInvalidNonce)
-	}
-	// Require all the mandatory fields exist
-	if _, ok := fields["version"]; !ok {
-		return nil, newError(ErrInvalidMessageVersion)
-	}
-	if _, ok := fields["chainId"]; !ok {
-		return nil, newError(ErrUnableToParseMessage)
-	}
-	if _, ok := fields["issuedAt"]; !ok {
-		return nil, newError(ErrUnableToParseMessage)
-	}
-	return InitMessage(domain, address, uri, nonce, fields)
+func TestFractionalTimeBounds(t *testing.T) {
+	m, err := InitMessage(testDomain, testAddressStr, testURI, testNonce, map[string]interface{}{
+		"notBefore":      "2024-02-29t12:00:00.0000000001z",
+		"expirationTime": "2024-02-29T13:30:00.0000000011+01:30",
+	})
+	require.NoError(t, err)
+	start := time.Date(2024, 2, 29, 12, 0, 0, 0, time.UTC)
+	_, err = m.ValidAt(start)
+	require.ErrorIs(t, err, &Error{Type: ErrNotYetValidMessage})
+	_, err = m.ValidAt(start.Add(time.Nanosecond))
+	require.NoError(t, err)
+	_, err = m.ValidAt(start.Add(2 * time.Nanosecond))
+	require.ErrorIs(t, err, &Error{Type: ErrExpiredMessage})
 }
-
-// assertField compares fields[key] to got when the key is present in the
-// expected JSON object; missing keys are ignored.
-func assertField(t *testing.T, fields map[string]interface{}, key, got string) {
-	t.Helper()
-	if v, ok := fields[key]; ok && v != nil {
-		assert.Equal(t, v, got, "field %s", key)
-	}
-}
-
-// addressWithOriginalCase returns the message's address as it would appear in
-// the source message. When AddressRaw is set we emit that exact hex; otherwise
-// we emit the EIP-55 checksummed form.
-func addressWithOriginalCase(m *Message) string {
-	if m.AddressRaw != nil {
-		return "0x" + *m.AddressRaw
-	}
-	return eip55(m.Address)
-}
-

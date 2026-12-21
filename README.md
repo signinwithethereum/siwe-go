@@ -3,7 +3,7 @@
 Pure-Go implementation of [EIP-4361: Sign in with Ethereum](https://eips.ethereum.org/EIPS/eip-4361).
 
 This package is maintained by the Ethereum Identity Foundation alongside the
-canonical TypeScript, Python, and Rust libraries. All implementations share
+canonical TypeScript, Python, Ruby, and Rust libraries. All implementations share
 the same [test vectors](https://github.com/signinwithethereum/test-vectors),
 ensuring byte-for-byte parity across languages.
 
@@ -105,6 +105,16 @@ call yourself.
 
 ### Time constraints
 
+`VerifyWith`, `ValidAt` and `ValidNow` validate the required `IssuedAt` and any
+supplied `ExpirationTime` or `NotBefore` even after changes to a message.
+Invalid timestamps and unsupported leap seconds return `ErrInvalidTimeFormat`.
+The start is inclusive and expiration is exclusive. Enforce any maximum proof
+age separately.
+
+When constructing a message, Go `time.Time` values are formatted in UTC with
+millisecond precision. Pass an RFC 3339 string to preserve finer fractional
+seconds or the original offset in the signed text.
+
 ```go
 ok, err := m.ValidNow()        // current time
 ok, err  = m.ValidAt(when)     // specific point
@@ -136,6 +146,19 @@ if errors.As(err, &e) {
     }
 }
 ```
+
+## Running the tests
+
+From a checkout of this repository, initialize the shared fixtures and run the suite.
+
+```bash
+git submodule update --init -- test-vectors
+go test ./...
+```
+
+The [vector tests](./vectors_test.go) use the revision pinned in this repository.
+Run the submodule command again after a pull that changes the pin. The contract
+wallet cases use a simulated RPC response so the tests run offline.
 
 ## See also
 

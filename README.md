@@ -111,6 +111,10 @@ Invalid timestamps and unsupported leap seconds return `ErrInvalidTimeFormat`.
 The start is inclusive and expiration is exclusive. Enforce any maximum proof
 age separately.
 
+When constructing a message, Go `time.Time` values are formatted in UTC with
+millisecond precision. Pass an RFC 3339 string to preserve finer fractional
+seconds or the original offset in the signed text.
+
 ```go
 ok, err := m.ValidNow()        // current time
 ok, err  = m.ValidAt(when)     // specific point

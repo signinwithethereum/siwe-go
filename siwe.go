@@ -11,6 +11,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/hex"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -272,10 +273,8 @@ func (m *Message) VerifyEIP191(signature string) (*ecdsa.PublicKey, error) {
 	if len(sig) != 65 {
 		return nil, newErrorWith(ErrInvalidSignature, "65-byte signature", fmt.Sprintf("%d bytes", len(sig)))
 	}
-	// Normalize the recovery byte: accept 27/28 or 0/1.
-	sig[64] %= 27
-	if sig[64] > 1 {
-		return nil, newErrorWith(ErrInvalidSignature, "valid recovery byte", fmt.Sprintf("%d", sig[64]))
+	if err := normalizeRecoverableSignature(sig); err != nil {
+		return nil, err
 	}
 	pub, err := crypto.SigToPub(m.EIP191Hash().Bytes(), sig)
 	if err != nil {
@@ -292,6 +291,24 @@ func signatureEnsurePrefix(s string) string {
 		return s
 	}
 	return "0x" + s
+}
+
+func normalizeRecoverableSignature(sig []byte) error {
+	v := sig[64]
+	switch v {
+	case 0, 1:
+	case 27, 28:
+		sig[64] = v - 27
+	default:
+		return newErrorWith(ErrInvalidSignature, "recovery byte 0, 1, 27, or 28", fmt.Sprintf("%d", v))
+	}
+
+	r := new(big.Int).SetBytes(sig[:32])
+	s := new(big.Int).SetBytes(sig[32:64])
+	if !crypto.ValidateSignatureValues(sig[64], r, s, true) {
+		return newErrorWith(ErrInvalidSignature, "valid low-S secp256k1 signature", "invalid r, s, or v")
+	}
+	return nil
 }
 
 // VerifyParams carries the binding checks performed during VerifyWith.
@@ -430,4 +447,3 @@ func (m *Message) VerifyWith(ctx context.Context, signature string, params Verif
 	}
 	return nil, eoaErr
 }
-

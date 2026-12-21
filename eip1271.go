@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/rpc"
 )
 
 // eip1271MagicValue is the bytes4 value returned by a compliant EIP-1271
@@ -83,9 +84,10 @@ func (v *EthCallerVerifier) VerifyContractSignature(ctx context.Context, address
 		Data: data,
 	}, nil)
 	if err != nil {
-		// EIP-1271 is advisory: reverts / contract-not-found => "not valid"
-		// rather than a transport error. Only surface genuine RPC problems.
-		return false, nil
+		if isEVMRevert(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("siwe: EIP-1271 isValidSignature call failed: %w", err)
 	}
 	// Returned bytes4 is left-aligned in a 32-byte word.
 	if len(out) < 4 {
@@ -129,11 +131,17 @@ func (v *EthCallerVerifier) verifyEIP6492(ctx context.Context, address common.Ad
 
 	out, err := v.Caller.CallContract(ctx, ethereum.CallMsg{Data: data}, nil)
 	if err != nil {
-		// Treat RPC / simulation failures as "not valid", matching the
-		// advisory EIP-1271 semantics below and the Python/Rust libs.
-		return false, nil
+		if isEVMRevert(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("siwe: EIP-6492 validator call failed: %w", err)
 	}
 	return len(out) > 0 && out[len(out)-1] == 0x01, nil
+}
+
+func isEVMRevert(err error) bool {
+	var rpcErr rpc.Error
+	return errors.As(err, &rpcErr) && rpcErr.ErrorCode() == 3
 }
 
 // encodeValidatorArgs ABI-encodes (address, bytes32, bytes) for the

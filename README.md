@@ -7,6 +7,8 @@ canonical TypeScript, Python, Ruby, and Rust libraries. All implementations shar
 the same [test vectors](https://github.com/signinwithethereum/test-vectors),
 ensuring byte-for-byte parity across languages.
 
+[Report a security vulnerability privately](https://github.com/signinwithethereum/siwe-go/blob/main/SECURITY.md).
+
 ## Install
 
 ```bash
